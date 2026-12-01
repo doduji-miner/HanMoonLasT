@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>한문 시험 대비 · 성어와 격언</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Serif+KR:wght@400;600;900&family=Gowun+Dodum&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="seal">漢</span>
+    <div>
+      <h1>한문 시험 대비</h1>
+      <p>12~16과 성어 · 속담 · 격언</p>
+    </div>
+  </div>
+  <nav class="tabs" id="tabs">
+    <button data-tab="learn" class="active">📖 학습</button>
+    <button data-tab="flash">🃏 암기카드</button>
+    <button data-tab="quiz">✏️ 퀴즈</button>
+    <button data-tab="wrong">📌 오답노트 <span id="wrongCount" class="badge">0</span></button>
+  </nav>
+</header>
+
+<section class="filters">
+  <div class="chips" id="lessonChips"></div>
+  <div class="chips" id="srcChips"></div>
+</section>
+
+<main>
+  <!-- 학습 -->
+  <section id="tab-learn" class="tab active">
+    <div class="toolbar">
+      <input id="search" type="search" placeholder="한자, 독음, 뜻으로 검색 (예: 일취월장, 은혜)">
+      <label class="switch"><input type="checkbox" id="hideMode"> 뜻 가리기 (눌러서 확인)</label>
+    </div>
+    <div id="cardList" class="card-list"></div>
+  </section>
+
+  <!-- 암기카드 -->
+  <section id="tab-flash" class="tab">
+    <div class="flash-wrap">
+      <div class="flash-meta"><span id="flashPos"></span><span id="flashKnown"></span></div>
+      <div class="flashcard" id="flashcard" tabindex="0">
+        <div class="face front" id="flashFront"></div>
+        <div class="face back" id="flashBack"></div>
+      </div>
+      <p class="hint">카드를 누르면 뒤집혀요 · 키보드 ← → 이동, Space 뒤집기</p>
+      <div class="flash-btns">
+        <button id="fPrev">◀ 이전</button>
+        <button id="fUnknown" class="ghost red">모르겠어요</button>
+        <button id="fKnown" class="ghost green">외웠어요</button>
+        <button id="fNext">다음 ▶</button>
+      </div>
+      <div class="flash-btns small">
+        <button id="fShuffle" class="ghost">🔀 섞기</button>
+        <button id="fOnlyUnknown" class="ghost">못 외운 것만</button>
+        <button id="fReset" class="ghost">외움 표시 초기화</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 퀴즈 -->
+  <section id="tab-quiz" class="tab">
+    <div id="quizSetup" class="panel">
+      <h2>퀴즈 설정</h2>
+      <p class="muted">위에서 고른 단원·자료만 출제돼요.</p>
+      <div class="qtypes" id="qtypes"></div>
+      <div class="row">
+        <label>문제 수
+          <select id="qCount">
+            <option value="10">10문제</option>
+            <option value="20" selected>20문제</option>
+            <option value="30">30문제</option>
+            <option value="50">50문제</option>
+          </select>
+        </label>
+        <label class="switch"><input type="checkbox" id="onlyWrong"> 오답노트 문제만</label>
+      </div>
+      <button id="startQuiz" class="primary">퀴즈 시작</button>
+    </div>
+
+    <div id="quizBox" class="panel hidden">
+      <div class="qhead">
+        <span id="qProgress"></span>
+        <span id="qScore"></span>
+      </div>
+      <div class="progressbar"><div id="qBar"></div></div>
+      <div id="qType" class="qtype-label"></div>
+      <div id="qPrompt" class="qprompt"></div>
+      <div id="qChoices" class="choices"></div>
+      <div id="qFeedback" class="feedback hidden"></div>
+      <div class="qfoot">
+        <button id="quitQuiz" class="ghost">그만하기</button>
+        <button id="nextQ" class="primary hidden">다음 문제 ▶</button>
+      </div>
+    </div>
+
+    <div id="quizResult" class="panel hidden"></div>
+  </section>
+
+  <!-- 오답노트 -->
+  <section id="tab-wrong" class="tab">
+    <div class="toolbar">
+      <p class="muted">퀴즈에서 틀린 항목이 모여요. 맞히면 횟수가 줄고, 0이 되면 빠져요.</p>
+      <button id="clearWrong" class="ghost red">오답노트 비우기</button>
+    </div>
+    <div id="wrongList" class="card-list"></div>
+  </section>
+</main>
+
+<footer>시험 범위: 12. 공부야 놀자 · 13. 역사 속으로 · 14. 속담 한마디 · 15. 마음에 새기는 글 · 16. 옛사람의 지혜</footer>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

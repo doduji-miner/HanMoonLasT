@@ -370,3 +370,8 @@ kbd{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;bo
   .bside{position:absolute;right:0;top:0;bottom:0;box-shadow:-6px 0 20px rgba(0,0,0,.12)}
   .bmain .bchar{font-size:4.5rem}
 }
+
+/* 알림 팝업을 문제(한자·성어) 위가 아니라 맨 위 라운드 표시 자리로 */
+.bbanner{top:.6rem;transform:translateX(-50%);font-size:.95rem;padding:.3rem .9rem;max-width:calc(100% - 1rem);white-space:normal;text-align:center}
+.bbanner.show{animation:banner2 1.6s forwards}
+@keyframes banner2{0%{opacity:0;transform:translate(-50%,-8px) scale(.92)}12%{opacity:1;transform:translate(-50%,0) scale(1)}80%{opacity:1;transform:translate(-50%,0)}100%{opacity:0;transform:translate(-50%,-8px)}}

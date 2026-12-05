@@ -21,7 +21,9 @@
   <nav class="tabs" id="tabs">
     <button data-tab="learn" class="active">📖 학습</button>
     <button data-tab="flash">🃏 암기카드</button>
+    <button data-tab="chars">✍️ 한자 낱개</button>
     <button data-tab="quiz">✏️ 퀴즈</button>
+    <button data-tab="battle">⚔️ 1:1 배틀</button>
     <button data-tab="wrong">📌 오답노트 <span id="wrongCount" class="badge">0</span></button>
   </nav>
 </header>
@@ -64,6 +66,82 @@
     </div>
   </section>
 
+  <!-- 한자 낱개 -->
+  <section id="tab-chars" class="tab">
+    <div class="subtabs" id="charModes">
+      <button data-cm="table" class="on">📋 한자 표</button>
+      <button data-cm="card">🃏 한 글자 카드</button>
+      <button data-cm="quiz">✏️ 한자 퀴즈</button>
+    </div>
+
+    <div id="cm-table" class="cm">
+      <div class="toolbar">
+        <span id="charCount" class="muted"></span>
+        <label class="switch"><input type="checkbox" id="charHide"> 훈음 가리기 (눌러서 확인)</label>
+        <label class="switch"><input type="checkbox" id="charWrongOnly"> 틀린 한자만</label>
+      </div>
+      <div id="charGrid" class="char-grid"></div>
+    </div>
+
+    <div id="cm-card" class="cm hidden">
+      <div class="flash-wrap">
+        <div class="flash-meta"><span id="cPos"></span><span id="cKnown"></span></div>
+        <div class="flashcard short" id="cFlash" tabindex="0">
+          <div class="face front" id="cFront"></div>
+          <div class="face back" id="cBack"></div>
+        </div>
+        <p class="hint">카드를 누르면 뒤집혀요 · 키보드 ← → 이동, Space 뒤집기</p>
+        <div class="flash-btns">
+          <button id="cPrev">◀ 이전</button>
+          <button id="cUnknown" class="ghost red">모르겠어요</button>
+          <button id="cKnownBtn" class="ghost green">외웠어요</button>
+          <button id="cNext">다음 ▶</button>
+        </div>
+        <div class="flash-btns small">
+          <button id="cShuffle" class="ghost">🔀 섞기</button>
+          <button id="cOnlyUnknown" class="ghost">못 외운 것만</button>
+          <button id="cReset" class="ghost">외움 표시 초기화</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="cm-quiz" class="cm hidden">
+      <div id="cqSetup" class="panel">
+        <h2>한자 퀴즈</h2>
+        <p class="muted">위에서 고른 단원·자료에 나오는 한자만 출제돼요.</p>
+        <div class="qtypes" id="cqTypes">
+          <label><input type="checkbox" value="c2h" checked><span>한자 → 훈음<small>한자를 보고 뜻과 음 고르기</small></span></label>
+          <label><input type="checkbox" value="h2c" checked><span>훈음 → 한자<small>뜻과 음을 보고 한자 고르기</small></span></label>
+          <label><input type="checkbox" value="eum"><span>음 직접 쓰기<small>주관식: 읽는 소리 입력</small></span></label>
+        </div>
+        <div class="row">
+          <label>문제 수
+            <select id="cqCount">
+              <option value="20">20문제</option>
+              <option value="40" selected>40문제</option>
+              <option value="all">전체 한자</option>
+            </select>
+          </label>
+          <label class="switch"><input type="checkbox" id="cqWrongOnly"> 틀린 한자만</label>
+        </div>
+        <button id="cqStart" class="primary">퀴즈 시작</button>
+      </div>
+      <div id="cqBox" class="panel hidden">
+        <div class="qhead"><span id="cqProgress"></span><span id="cqScore"></span></div>
+        <div class="progressbar"><div id="cqBar"></div></div>
+        <div id="cqType" class="qtype-label"></div>
+        <div id="cqPrompt" class="qprompt"></div>
+        <div id="cqChoices" class="choices grid2"></div>
+        <div id="cqFeedback" class="feedback hidden"></div>
+        <div class="qfoot">
+          <button id="cqQuit" class="ghost">그만하기</button>
+          <button id="cqNext" class="primary hidden">다음 문제 ▶</button>
+        </div>
+      </div>
+      <div id="cqResult" class="panel hidden"></div>
+    </div>
+  </section>
+
   <!-- 퀴즈 -->
   <section id="tab-quiz" class="tab">
     <div id="quizSetup" class="panel">
@@ -103,6 +181,80 @@
     <div id="quizResult" class="panel hidden"></div>
   </section>
 
+  <!-- 1:1 배틀 -->
+  <section id="tab-battle" class="tab">
+    <div id="bLobby" class="panel">
+      <h2>⚔️ 1:1 한자 배틀</h2>
+      <p class="muted">친구와 각자 기기로 접속해요. 나온 한자의 <b>훈음</b>을 먼저 정확히 치면 상대를 공격해요!</p>
+      <div class="row">
+        <label>닉네임 <input id="bName" maxlength="8" placeholder="이름" class="txt"></label>
+      </div>
+      <div class="avatars" id="bAvatars"></div>
+      <div class="lobby-actions">
+        <div class="lob-card">
+          <h3>🏠 방 만들기</h3>
+          <p class="muted">방 코드를 친구에게 알려 주세요.</p>
+          <button id="bCreate" class="primary">방 만들기</button>
+        </div>
+        <div class="lob-card">
+          <h3>🚪 참가하기</h3>
+          <p class="muted">친구가 알려 준 코드 4자리</p>
+          <div class="typein"><input id="bCode" maxlength="4" inputmode="numeric" placeholder="0000"><button id="bJoin" class="primary">참가</button></div>
+        </div>
+      </div>
+      <p id="bLobbyMsg" class="lobby-msg"></p>
+      <details class="rules">
+        <summary>📜 게임 방법</summary>
+        <ul>
+          <li>두 사람 화면에 같은 한자가 나와요. <b>훈음</b>(예: <b>배울 학</b>)을 치고 Enter! 먼저 맞힌 사람이 공격해요.</li>
+          <li>빨리 맞힐수록, 연속으로 맞힐수록(콤보) 피해가 커져요. 가끔 <b>치명타</b>가 터져요.</li>
+          <li>🏯 <b>성어 라운드</b>: 성어·문장이 나오면 <b>독음</b>을 쳐요. 피해가 훨씬 커요!</li>
+          <li>틀리면 잠깐 입력이 막히고 콤보가 끊겨요. 시간이 지나면 힌트가 나와요.</li>
+          <li>맞힐 때마다 ⚡기력이 차요. 숫자키 <b>1~4</b>로 기술을 써요: 💥강타 · 🖌️먹물(상대 화면 가리기) · 🛡️방패 · 🍵회복</li>
+          <li>'좋다 호'처럼 '~다' 꼴로 쳐도 대부분 인정돼요.</li>
+        </ul>
+      </details>
+    </div>
+
+    <div id="bRoom" class="panel hidden">
+      <h2>대기실</h2>
+      <div class="room-code">방 코드 <b id="bRoomCode">----</b></div>
+      <div class="room-players" id="bRoomPlayers"></div>
+      <div id="bSettings" class="room-settings"></div>
+      <p id="bRoomMsg" class="muted" style="text-align:center"></p>
+      <div class="qfoot">
+        <button id="bLeave" class="ghost red">나가기</button>
+        <button id="bStart" class="primary hidden">게임 시작!</button>
+      </div>
+    </div>
+
+    <div id="bGame" class="hidden">
+      <div class="fighters">
+        <div class="fighter me" id="fMe"></div>
+        <div class="vs">VS</div>
+        <div class="fighter op" id="fOp"></div>
+      </div>
+      <div class="stage" id="bStage">
+        <div class="timerbar"><div id="bTimer"></div></div>
+        <div id="bRoundTag" class="round-tag"></div>
+        <div id="bQ" class="bq"></div>
+        <div id="bHint" class="bhint"></div>
+        <div id="bInk" class="ink"></div>
+        <div id="bBanner" class="bbanner"></div>
+        <div id="bCount" class="bcount"></div>
+      </div>
+      <div class="binput"><input id="bAns" autocomplete="off" placeholder="훈음 입력 후 Enter (예: 배울 학)"></div>
+      <div class="skills" id="bSkills"></div>
+      <div class="bfoot">
+        <button id="bMute" class="ghost">🔊 소리</button>
+        <button id="bQuit" class="ghost red">기권</button>
+      </div>
+      <div id="bLog" class="blog"></div>
+    </div>
+
+    <div id="bEnd" class="panel hidden"></div>
+  </section>
+
   <!-- 오답노트 -->
   <section id="tab-wrong" class="tab">
     <div class="toolbar">
@@ -117,5 +269,7 @@
 
 <script src="data.js"></script>
 <script src="app.js"></script>
+<script src="peerjs.min.js"></script>
+<script src="battle.js"></script>
 </body>
 </html>

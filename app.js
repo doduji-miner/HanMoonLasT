@@ -282,7 +282,7 @@
         const v = norm(inp.value);
         if (!v) return;
         const it = q.it;
-        const ok = [it.reading, readOf(it), "자왈" + it.reading, "자왈" + readOf(it)].map(norm).includes(v);
+        const ok = [it.reading, readOf(it), "자왈" + it.reading, "자왈" + readOf(it)].map(norm).flatMap(x => [x, x.replace(/^자왈/, "")]).includes(v);
         inp.disabled = true; $("#typeOk").disabled = true;
         inp.style.borderColor = ok ? "var(--green)" : "var(--red)";
         answer(ok);
@@ -356,6 +356,204 @@
   }
   $("#clearWrong").onclick = () => { if (confirm("오답노트를 비울까요?")) { state.wrong = {}; saveWrong(); renderWrong(); } };
 
+  // ───── 한자 낱개 ─────
+  const HUN_OVERRIDE = { "不": "아닐 불(부)", "之": "어조사 지 / 그것 지", "人": "사람(남) 인" };
+  const charWrong = store.get("charWrong", {});
+  const charKnown = new Set(store.get("charKnown", []));
+  const saveCharWrong = () => store.set("charWrong", charWrong);
+  const eumOf = hun => hun.split("/").map(p => p.trim().split(" ").pop()); // "아닐 불(부)" → ["불(부)"]
+
+  function charList() {
+    const m = new Map();
+    filtered().forEach(it => it.chars.forEach(([h, hun]) => {
+      if (!m.has(h)) m.set(h, { h, huns: new Set(), items: [] });
+      const c = m.get(h); c.huns.add(hun);
+      if (!c.items.includes(it)) c.items.push(it);
+    }));
+    return [...m.values()].map(c => ({ ...c, hun: HUN_OVERRIDE[c.h] || [...c.huns][0] }));
+  }
+  const ALL_CHAR_LIST = (() => {
+    const m = new Map();
+    ITEMS.forEach(it => it.chars.forEach(([h, hun]) => { if (!m.has(h)) m.set(h, HUN_OVERRIDE[h] || hun); }));
+    return [...m].map(([h, hun]) => ({ h, hun }));
+  })();
+  const usedHTML = c => c.items.map(it =>
+    `<div><b>${esc(show(it)).split(c.h).join(`<mark>${esc(c.h)}</mark>`)}</b>${esc(it.reading)}</div>`).join("");
+
+  // 모드 전환
+  $("#charModes").addEventListener("click", e => {
+    const b = e.target.closest("[data-cm]"); if (!b) return;
+    $$("#charModes button").forEach(x => x.classList.toggle("on", x === b));
+    $$(".cm").forEach(x => x.classList.toggle("hidden", x.id !== "cm-" + b.dataset.cm));
+    if (b.dataset.cm === "card") { buildCDeck(); renderCFlash(); }
+    if (b.dataset.cm === "table") renderCharTable();
+  });
+
+  // 한자 표
+  function renderCharTable() {
+    let list = charList();
+    const total = list.length;
+    if ($("#charWrongOnly").checked) list = list.filter(c => charWrong[c.h]);
+    $("#charCount").textContent = `한자 ${list.length}자` + (list.length !== total ? ` / 전체 ${total}자` : "") + ` · 외움 ${charList().filter(c => charKnown.has(c.h)).length}자`;
+    const g = $("#charGrid");
+    g.classList.toggle("hide", $("#charHide").checked);
+    g.innerHTML = list.length ? list.map(c => `<div class="ctile" data-h="${esc(c.h)}">
+        ${charKnown.has(c.h) ? `<span class="kmark">✔</span>` : ""}
+        ${charWrong[c.h] ? `<span class="wbadge">✗${charWrong[c.h]}</span>` : ""}
+        <div class="ch">${esc(c.h)}</div>
+        <div class="hn">${esc(c.hun)}</div>
+        <div class="used">${c.items.map(it => esc(it.hanja.split(" ")[0])).join(" · ")}</div>
+      </div>`).join("") : `<div class="empty">틀린 한자가 없어요!</div>`;
+  }
+  $("#charHide").addEventListener("change", renderCharTable);
+  $("#charWrongOnly").addEventListener("change", renderCharTable);
+  $("#charGrid").addEventListener("click", e => {
+    const t = e.target.closest(".ctile"); if (t && $("#charHide").checked) t.classList.toggle("revealed");
+  });
+
+  // 한 글자 카드
+  const cf = { deck: [], i: 0, onlyUnknown: false };
+  function buildCDeck(sh = false) {
+    let d = charList();
+    if (cf.onlyUnknown) d = d.filter(c => !charKnown.has(c.h));
+    cf.deck = sh ? shuffle(d) : d;
+    if (cf.i >= cf.deck.length) cf.i = 0;
+  }
+  function renderCFlash() {
+    $("#cFlash").classList.remove("flipped");
+    const all = charList();
+    $("#cKnown").textContent = `외움 ${all.filter(c => charKnown.has(c.h)).length} / ${all.length}`;
+    if (!cf.deck.length) {
+      $("#cPos").textContent = "0 / 0";
+      $("#cFront").innerHTML = `<p>${cf.onlyUnknown ? "🎉 모두 외웠어요!" : "한자가 없어요."}</p>`; $("#cBack").innerHTML = ""; return;
+    }
+    const c = cf.deck[cf.i];
+    $("#cPos").textContent = `${cf.i + 1} / ${cf.deck.length}`;
+    $("#cFront").innerHTML = `${charKnown.has(c.h) ? `<span class="known-mark">✔ 외움</span>` : ""}<div class="cbig">${esc(c.h)}</div><p class="hint">훈(뜻)과 음을 떠올려 보세요</p>`;
+    $("#cBack").innerHTML = `<div class="cbig" style="text-align:center;font-size:3.5rem">${esc(c.h)}</div>
+      <div class="chun">${esc(c.hun)}</div><div class="muted" style="font-size:.85rem">쓰인 곳</div><div class="cused">${usedHTML(c)}</div>`;
+  }
+  const cMove = d => { if (!cf.deck.length) return; cf.i = (cf.i + d + cf.deck.length) % cf.deck.length; renderCFlash(); };
+  function cMark(k) {
+    const c = cf.deck[cf.i]; if (!c) return;
+    k ? charKnown.add(c.h) : charKnown.delete(c.h);
+    store.set("charKnown", [...charKnown]);
+    if (cf.onlyUnknown && k) { buildCDeck(); renderCFlash(); } else cMove(1);
+  }
+  $("#cFlash").addEventListener("click", () => cf.deck.length && $("#cFlash").classList.toggle("flipped"));
+  $("#cPrev").onclick = () => cMove(-1);
+  $("#cNext").onclick = () => cMove(1);
+  $("#cKnownBtn").onclick = () => cMark(true);
+  $("#cUnknown").onclick = () => cMark(false);
+  $("#cShuffle").onclick = () => { cf.i = 0; buildCDeck(true); renderCFlash(); };
+  $("#cOnlyUnknown").onclick = e => { cf.onlyUnknown = !cf.onlyUnknown; e.target.classList.toggle("on", cf.onlyUnknown); cf.i = 0; buildCDeck(); renderCFlash(); };
+  $("#cReset").onclick = () => { if (confirm("한자 외움 표시를 모두 지울까요?")) { charKnown.clear(); store.set("charKnown", []); buildCDeck(); renderCFlash(); } };
+  document.addEventListener("keydown", e => {
+    if (!$("#tab-chars").classList.contains("active") || $("#cm-card").classList.contains("hidden") || e.target.tagName === "INPUT") return;
+    if (e.key === "ArrowRight") cMove(1);
+    else if (e.key === "ArrowLeft") cMove(-1);
+    else if (e.key === " ") { e.preventDefault(); $("#cFlash").click(); }
+  });
+
+  // 한자 퀴즈
+  const cq = { qs: [], i: 0, score: 0, log: [] };
+  $("#cqStart").onclick = () => {
+    const types = $$("#cqTypes input:checked").map(i => i.value);
+    if (!types.length) return alert("문제 유형을 하나 이상 골라 주세요.");
+    let pool = charList();
+    if ($("#cqWrongOnly").checked) pool = pool.filter(c => charWrong[c.h]);
+    if (!pool.length) return alert($("#cqWrongOnly").checked ? "틀린 한자가 없어요." : "한자가 없어요.");
+    const cnt = $("#cqCount").value === "all" ? pool.length : +$("#cqCount").value;
+    const qs = []; let deck = [];
+    while (qs.length < cnt) { if (!deck.length) deck = shuffle(pool); qs.push({ c: deck.pop(), type: pick(types) }); }
+    Object.assign(cq, { qs, i: 0, score: 0, log: [] });
+    $("#cqSetup").classList.add("hidden"); $("#cqResult").classList.add("hidden"); $("#cqBox").classList.remove("hidden");
+    renderCQ();
+  };
+  function renderCQ() {
+    const { c, type } = cq.qs[cq.i];
+    $("#cqProgress").textContent = `${cq.i + 1} / ${cq.qs.length}`;
+    $("#cqScore").textContent = `정답 ${cq.score}`;
+    $("#cqBar").style.width = (cq.i / cq.qs.length * 100) + "%";
+    $("#cqFeedback").className = "feedback hidden";
+    $("#cqNext").classList.add("hidden");
+    const box = $("#cqChoices");
+    const others = shuffle(ALL_CHAR_LIST.filter(x => x.h !== c.h && x.hun !== c.hun)).slice(0, 3);
+    const hint = `<div class="sub">쓰인 곳: ${c.items.map(it => esc(it.hanja.split(" ")[0])).join(" · ")}</div>`;
+    let choices;
+    if (type === "c2h") {
+      $("#cqType").textContent = "한자 → 훈음";
+      $("#cqPrompt").innerHTML = `<p>다음 한자의 훈(뜻)과 음은?</p><div class="big-char">${esc(c.h)}</div>`;
+      choices = shuffle([{ html: esc(c.hun), ok: true }, ...others.map(o => ({ html: esc(o.hun), ok: false }))]);
+    } else if (type === "h2c") {
+      $("#cqType").textContent = "훈음 → 한자";
+      $("#cqPrompt").innerHTML = `<p>훈(뜻)과 음이 다음과 같은 한자는?</p><div class="sentence" style="text-align:center;font-size:1.5rem;font-weight:bold">${esc(c.hun)}</div>`;
+      choices = shuffle([{ html: esc(c.h), ok: true, cls: "char" }, ...others.map(o => ({ html: esc(o.h), ok: false, cls: "char" }))]);
+    } else {
+      $("#cqType").textContent = "음 쓰기 (주관식)";
+      $("#cqPrompt").innerHTML = `<p>다음 한자의 음(읽는 소리)을 한글로 쓰세요.</p><div class="big-char">${esc(c.h)}</div><div class="sub">뜻: ${esc(c.hun.split("/").map(p => p.trim().split(" ").slice(0, -1).join(" ")).join(" / "))}</div>`;
+      box.className = "choices";
+      box.innerHTML = `<div class="typein"><input id="cqAns" autocomplete="off" placeholder="예: 학"><button class="primary" id="cqOk">확인</button></div>`;
+      const inp = $("#cqAns"); inp.focus();
+      const ok = () => {
+        if (inp.disabled || !inp.value.trim()) return;
+        const v = inp.value.replace(/\s/g, "");
+        const answers = eumOf(c.hun).flatMap(e => e.replace(/[()]/g, " ").split(" ").filter(Boolean));
+        const r = answers.includes(v);
+        inp.disabled = true; $("#cqOk").disabled = true;
+        inp.style.borderColor = r ? "var(--green)" : "var(--red)";
+        cqAnswer(r);
+      };
+      $("#cqOk").onclick = ok;
+      inp.addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); ok(); } });
+      return;
+    }
+    box.className = "choices grid2";
+    box.innerHTML = choices.map((ch, i) => `<button class="choice ${ch.cls || ""}" data-i="${i}">${ch.html}</button>`).join("");
+    $$(".choice", box).forEach(b => b.onclick = () => {
+      $$(".choice", box).forEach((x, i) => { x.disabled = true; if (choices[i].ok) x.classList.add("correct"); });
+      const r = choices[+b.dataset.i].ok;
+      if (!r) b.classList.add("wrong");
+      cqAnswer(r);
+      $("#cqNext").focus();
+    });
+  }
+  function cqAnswer(r) {
+    const { c } = cq.qs[cq.i];
+    if (r) { cq.score++; if (charWrong[c.h]) { charWrong[c.h]--; if (charWrong[c.h] <= 0) delete charWrong[c.h]; } }
+    else charWrong[c.h] = Math.min((charWrong[c.h] || 0) + 1, 3);
+    saveCharWrong();
+    cq.log.push({ c, r });
+    const fb = $("#cqFeedback");
+    fb.className = "feedback " + (r ? "ok" : "no");
+    fb.innerHTML = `<b>${r ? "⭕ 정답!" : "❌ 아쉬워요"}</b> &nbsp;<span class="hanja" style="display:inline;font-size:1.6rem">${esc(c.h)}</span> <b style="color:var(--red)">${esc(c.hun)}</b>
+      <div class="cused" style="margin-top:.5rem">${usedHTML(c)}</div>`;
+    $("#cqScore").textContent = `정답 ${cq.score}`;
+    const nb = $("#cqNext"); nb.classList.remove("hidden");
+    nb.textContent = cq.i + 1 < cq.qs.length ? "다음 문제 ▶" : "결과 보기";
+  }
+  $("#cqNext").onclick = () => { cq.i++; cq.i < cq.qs.length ? renderCQ() : cqResult(); };
+  $("#cqQuit").onclick = () => { if (cq.log.length) cqResult(); else { $("#cqBox").classList.add("hidden"); $("#cqSetup").classList.remove("hidden"); } };
+  document.addEventListener("keydown", e => {
+    if (!$("#tab-chars").classList.contains("active") || $("#cqBox").classList.contains("hidden")) return;
+    if (e.key === "Enter" && !$("#cqNext").classList.contains("hidden") && e.target.id !== "cqAns" && e.target.id !== "cqNext") { e.preventDefault(); $("#cqNext").click(); }
+    if (/^[1-4]$/.test(e.key) && e.target.tagName !== "INPUT") { const b = $$("#cqChoices .choice")[+e.key - 1]; if (b && !b.disabled) b.click(); }
+  });
+  function cqResult() {
+    $("#cqBox").classList.add("hidden");
+    const total = cq.log.length, pct = total ? Math.round(cq.score / total * 100) : 0;
+    const wrongs = [...new Map(cq.log.filter(l => !l.r).map(l => [l.c.h, l.c])).values()];
+    $("#cqResult").innerHTML = `<h2>한자 퀴즈 결과</h2>
+      <div class="result-score">${cq.score} / ${total}</div>
+      <p style="text-align:center">${pct}점</p>
+      ${wrongs.length ? `<h3>틀린 한자</h3><div class="char-grid">${wrongs.map(c =>
+        `<div class="ctile"><div class="ch">${esc(c.h)}</div><div class="hn">${esc(c.hun)}</div></div>`).join("")}</div>` : ""}
+      <div class="qfoot"><button class="ghost" id="cqrSetup">설정으로</button><button class="primary" id="cqrAgain">다시 하기</button></div>`;
+    $("#cqResult").classList.remove("hidden");
+    $("#cqrSetup").onclick = () => { $("#cqResult").classList.add("hidden"); $("#cqSetup").classList.remove("hidden"); };
+    $("#cqrAgain").onclick = () => $("#cqStart").click();
+  }
+
   // ───── 탭 ─────
   $("#tabs").addEventListener("click", e => {
     const b = e.target.closest("[data-tab]"); if (!b) return;
@@ -363,12 +561,15 @@
     $$(".tab").forEach(t => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
     if (b.dataset.tab === "wrong") renderWrong();
     if (b.dataset.tab === "flash") { buildDeck(); renderFlash(); }
+    if (b.dataset.tab === "chars") { renderCharTable(); buildCDeck(); renderCFlash(); }
     window.scrollTo({ top: 0 });
   });
 
   function refreshAll() {
     renderChips(); renderLearn(); buildDeck(); renderFlash(); renderWrong();
+    renderCharTable(); buildCDeck(); renderCFlash();
   }
   saveWrong();
   refreshAll();
+  window.HANMUN = { filtered, charList, show, readOf, esc, shuffle, pick, state };
 })();

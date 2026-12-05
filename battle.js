@@ -1,4 +1,4 @@
-// ⚔️ 한자 배틀 (2~3인) — PeerJS로 기기를 직접 연결하고, 방장이 게임을 진행해요.
+// ⚔️ 한자 배틀 (2~3인) — 공개 중계 서버(MQTT)로 메시지를 주고받고, 방장이 게임을 진행해요.
 (() => {
   "use strict";
   const H = window.HANMUN;
@@ -91,99 +91,129 @@
     lose: () => beep([392, 330, 262], 0.2, "triangle"),
   };
 
-  // ───────── 연결 ─────────
-  // myId: 방장은 "h", 참가자는 무작위 id
-  let peer = null, hostConn = null, myId = null, isHost = false;
-  const conns = new Map(); // (방장) 참가자 id → 연결
-  const isLocal = location.hash === "#local"; // 같은 브라우저 여러 탭 테스트용
-  let bc = null;
+  // ───────── 연결 (MQTT 중계 서버) ─────────
+  // 두 기기를 직접 잇는 방식은 휴대폰 데이터망에서 막히는 경우가 많아서,
+  // 무료 공개 중계 서버(MQTT)를 거쳐 메시지를 주고받아요. 서버 두 곳에 동시에 연결해서 한쪽이 막혀도 동작해요.
+  const BROKERS = (() => {
+    const m = location.hash.match(/broker=([^&]+)/); // 테스트용: #broker=ws://localhost:8888
+    return m ? [decodeURIComponent(m[1])] : ["wss://broker.emqx.io:8084/mqtt", "wss://broker.hivemq.com:8884/mqtt"];
+  })();
+  const TOPIC = "hanmun-study-btl-v2/";
+  let myId = null, isHost = false, roomCode = null;
+  let clients = [], seen = new Set(), seq = 0;
+  let hbTimer = null, joinTimer = null, joinTries = 0;
+  const lastSeen = {}; let lastHost = 0;
 
+  const upTopic = () => TOPIC + roomCode + "/u";   // 참가자 → 방장
+  const downTopic = () => TOPIC + roomCode + "/d"; // 방장 → 참가자
   function lobbyMsg(t, bad) { const m = $("#bLobbyMsg"); m.textContent = t; m.className = "lobby-msg" + (bad ? " bad" : ""); }
 
-  // 방장 → 모두 (to가 있으면 그 사람만)
-  function hostSend(obj, to) {
-    if (isLocal) { bc && bc.postMessage({ from: HOST, to, data: obj }); return; }
-    conns.forEach((c, id) => { if ((!to || to === id) && c.open) c.send(obj); });
+  function publish(topic, data, to) {
+    const payload = JSON.stringify({ mid: myId + "-" + (seq++), from: myId, to, data });
+    clients.forEach(c => { if (c.connected) c.publish(topic, payload, { qos: 0 }); });
   }
-  // 참가자 → 방장
-  function guestSend(obj) {
-    if (isLocal) { bc && bc.postMessage({ from: myId, data: obj }); return; }
-    if (hostConn && hostConn.open) hostConn.send(obj);
+  const hostSend = (obj, to) => publish(downTopic(), obj, to);
+  const guestSend = obj => publish(upTopic(), obj);
+
+  function onRaw(topic, buf) {
+    let m; try { m = JSON.parse(buf.toString()); } catch { return; }
+    if (!m || !m.mid || seen.has(m.mid)) return; // 두 서버에서 같은 메시지가 오면 한 번만
+    seen.add(m.mid); if (seen.size > 3000) seen = new Set([...seen].slice(-1000));
+    if (m.from === myId) return;
+    if (isHost) {
+      if (topic !== upTopic()) return;
+      lastSeen[m.from] = Date.now();
+      hostHandle(m.from, m.data);
+    } else {
+      if (topic !== downTopic() || m.from !== HOST || (m.to && m.to !== myId)) return;
+      lastHost = Date.now();
+      onHostData(m.data);
+    }
+  }
+
+  // 서버 연결: 하나라도 연결되면 onReady, 전부 실패하면 onFail
+  function connectNet(onReady, onFail) {
+    if (!window.mqtt) { onFail("연결 도구를 불러오지 못했어요. 새로고침해 보세요."); return; }
+    const sub = isHost ? upTopic() : downTopic();
+    const will = isHost
+      ? { topic: downTopic(), payload: JSON.stringify({ mid: "will-" + myId + roomCode, from: HOST, data: { t: "closed" } }), qos: 0 }
+      : { topic: upTopic(), payload: JSON.stringify({ mid: "will-" + myId, from: myId, data: { t: "bye" } }), qos: 0 };
+    let ready = false, failed = 0;
+    clients = BROKERS.map((url, i) => {
+      const c = mqtt.connect(url, {
+        clientId: "hm_" + myId + "_" + i + "_" + Math.random().toString(36).slice(2, 6),
+        clean: true, keepalive: 15, reconnectPeriod: 2000, connectTimeout: 7000, will,
+      });
+      c.on("connect", () => {
+        c.subscribe(sub, { qos: 0 }, () => { if (!ready) { ready = true; onReady(); } });
+      });
+      c.on("message", onRaw);
+      c.on("error", () => {});
+      let counted = false;
+      c.on("close", () => { if (!ready && !counted) { counted = true; if (++failed >= BROKERS.length) onFail("중계 서버에 연결하지 못했어요. 인터넷 연결을 확인해 주세요."); } });
+      return c;
+    });
+    setTimeout(() => { if (!ready && clients.length) onFail("중계 서버 연결이 너무 오래 걸려요. 인터넷 연결을 확인해 주세요."); }, 12000);
+  }
+
+  // 연결 확인: 3초마다 신호를 보내고, 12초 넘게 소식이 없으면 나간 것으로 처리
+  function startHeartbeat() {
+    clearInterval(hbTimer);
+    hbTimer = setInterval(() => {
+      if (!G && !joinTimer) return;
+      if (isHost) {
+        hostSend({ t: "ping" });
+        const now = Date.now();
+        if (G) ids().forEach(id => { if (id !== HOST && !G.players[id].left && now - (lastSeen[id] || now) > 12000) playerLeft(id); });
+      } else if (G) {
+        guestSend({ t: "ping" });
+        if (Date.now() - lastHost > 12000) hostGone();
+      }
+    }, 3000);
   }
 
   function createRoom() {
     if (!saveProfile()) return;
+    if (clients.length) return;
     isHost = true; myId = HOST;
-    const code = String(1000 + Math.floor(Math.random() * 9000));
+    roomCode = String(1000 + Math.floor(Math.random() * 9000));
     lobbyMsg("방을 만드는 중…");
-    if (isLocal) {
-      bc = new BroadcastChannel(PREFIX + code);
-      bc.onmessage = e => { const m = e.data; if (m.from !== HOST) hostHandle(m.from, m.data); };
-      openRoom(code); return;
-    }
-    if (!window.Peer) return lobbyMsg("연결 도구를 불러오지 못했어요. 새로고침해 보세요.", true);
-    peer = new Peer(PREFIX + code);
-    peer.on("open", () => openRoom(code));
-    peer.on("connection", c => {
-      c.on("data", d => {
-        if (d && d.t === "hello") {
-          if (!canJoin()) { c.send({ t: "full", why: G && G.phase !== "room" ? "playing" : "full" }); setTimeout(() => c.close(), 300); return; }
-          c._id = String(d.id).slice(0, 12); conns.set(c._id, c);
-        }
-        if (c._id) hostHandle(c._id, d);
-      });
-      c.on("close", () => { if (c._id && conns.get(c._id) === c) { conns.delete(c._id); playerLeft(c._id); } });
-    });
-    peer.on("error", e => {
-      if (e.type === "unavailable-id") { peer.destroy(); createRoom(); return; }
-      if (!G) lobbyMsg("연결 오류: " + (e.type || e) + " · 인터넷 연결을 확인해 주세요.", true);
-    });
+    connectNet(() => { openRoom(roomCode); startHeartbeat(); lobbyMsg(""); },
+      msg => { if (!G) { lobbyMsg(msg, true); cleanup(false); } });
   }
 
   function joinRoom() {
     if (!saveProfile()) return;
+    if (clients.length) return;
     const code = $("#bCode").value.trim();
     if (!/^\d{4}$/.test(code)) return lobbyMsg("코드 4자리를 입력해 주세요.", true);
-    isHost = false; myId = "p" + Math.random().toString(36).slice(2, 8);
+    isHost = false; myId = "p" + Math.random().toString(36).slice(2, 8); roomCode = code;
     lobbyMsg("연결하는 중…");
-    const hello = { t: "hello", id: myId, p: me() };
-    if (isLocal) {
-      bc = new BroadcastChannel(PREFIX + code);
-      bc.onmessage = e => { const m = e.data; if (m.from === HOST && (!m.to || m.to === myId)) onHostData(m.data); };
-      guestSend(hello);
-      return;
-    }
-    if (!window.Peer) return lobbyMsg("연결 도구를 불러오지 못했어요. 새로고침해 보세요.", true);
-    peer = new Peer();
-    peer.on("open", () => {
-      const c = peer.connect(PREFIX + code, { reliable: true });
-      hostConn = c;
-      c.on("open", () => guestSend(hello));
-      c.on("data", d => onHostData(d));
-      c.on("close", () => hostGone());
-      setTimeout(() => { if (!G && myId) lobbyMsg("방을 찾지 못했어요. 코드를 다시 확인해 주세요.", true); }, 8000);
-    });
-    peer.on("error", e => {
-      if (G) return;
-      lobbyMsg(e.type === "peer-unavailable" ? "그 코드의 방이 없어요. 코드를 다시 확인해 주세요." : "연결 오류: " + (e.type || e), true);
-      cleanup(false);
-    });
+    connectNet(() => {
+      lobbyMsg("방을 찾는 중…");
+      startHeartbeat();
+      joinTries = 0;
+      const hello = () => {
+        if (G || !myId) { clearInterval(joinTimer); joinTimer = null; return; }
+        if (++joinTries > 6) {
+          clearInterval(joinTimer); joinTimer = null;
+          lobbyMsg("방을 찾지 못했어요. 코드가 맞는지, 방장이 대기실에 있는지 확인해 주세요.", true);
+          cleanup(false); return;
+        }
+        guestSend({ t: "hello", p: me() });
+      };
+      hello(); joinTimer = setInterval(hello, 1500);
+    }, msg => { if (!G) { lobbyMsg(msg, true); cleanup(false); } });
   }
 
   function cleanup(toLobby = true) {
     clearTimeout(hostTimer); clearTimeout(nextTimer);
-    if (!isHost && myId) guestSend({ t: "bye" });
+    clearInterval(hbTimer); clearInterval(joinTimer); joinTimer = null;
+    if (!isHost && myId && G) guestSend({ t: "bye" });
     if (isHost && G) hostSend({ t: "closed" });
-    const p = peer, hc = hostConn, b = bc, cs = [...conns.values()];
-    setTimeout(() => {
-      try { hc && hc.close(); } catch {}
-      cs.forEach(c => { try { c.close(); } catch {} });
-      try { p && p.destroy(); } catch {}
-      try { b && b.close(); } catch {}
-    }, 150);
-    peer = hostConn = bc = null;
-    conns.clear();
-    G = null; myId = null; isHost = false; lastRoundId = null; myTarget = null;
+    const cs = clients; clients = [];
+    setTimeout(() => cs.forEach(c => { try { c.end(true); } catch {} }), 300);
+    G = null; myId = null; isHost = false; roomCode = null; lastRoundId = null; myTarget = null;
     if (toLobby) showView("lobby");
   }
   function hostGone() {
@@ -236,8 +266,9 @@
     if (!G || !m) return;
     const p = G.players[from];
     switch (m.t) {
+      case "ping": break;
       case "hello":
-        if (G.players[from]) return;
+        if (G.players[from]) { broadcast(); return; } // 다시 보낸 인사에도 응답
         if (!canJoin()) { hostSend({ t: "full", why: G.phase !== "room" ? "playing" : "full" }, from); return; }
         G.players[from] = newPlayer(from, { name: String(m.p.name || "?").slice(0, 8), avatar: m.p.avatar }, G.settings.hp);
         G.order.push(from);
@@ -411,7 +442,7 @@
 
   // ───────── 참가자가 받는 메시지 ─────────
   function onHostData(d) {
-    if (!d || !d.t) return;
+    if (!d || !d.t || d.t === "ping") return;
     if (d.t === "full") {
       lobbyMsg(d.why === "playing" ? "이미 게임이 진행 중인 방이에요." : `방이 꽉 찼어요. (최대 ${MAX_PLAYERS}명)`, true);
       myId = null; cleanup(false); return;
@@ -643,28 +674,37 @@
   // ───────── 입력 ─────────
   let enterPending = false, lastTyping = 0;
   const inp = $("#bAns");
+  // 입력칸은 막아도 포커스·키보드는 유지 (모바일에서 키보드가 닫히지 않게). 탈락했을 때만 진짜로 잠금
   function setInput(on) {
-    inp.readOnly = !on; inp.classList.toggle("off", !on);
+    inp.classList.toggle("off", !on);
+    inp.readOnly = !!(G && G.players[myId] && G.players[myId].dead);
     if (!$("#bGame").classList.contains("hidden")) inp.focus({ preventScroll: true });
   }
+  function trySubmit() {
+    if (enterPending) return;
+    enterPending = true;
+    setTimeout(() => { enterPending = false; submit(); }, 20); // 한글 조합 마무리 기다리기
+  }
+  // 모바일 키보드의 '보내기/완료' 버튼과 ⚔️ 버튼은 form 제출로 들어옴
+  $("#bForm").addEventListener("submit", e => { e.preventDefault(); trySubmit(); });
+  $("#bSend").addEventListener("mousedown", e => e.preventDefault()); // 눌러도 입력칸 포커스 유지
+  $("#bSend").addEventListener("touchstart", e => { e.preventDefault(); trySubmit(); }, { passive: false });
   inp.addEventListener("keydown", e => {
     if (e.key === "0") { e.preventDefault(); toggleSide(); return; }
     // 입력이 막혀 있을 때 스페이스 등이 아무 일도 안 하게
-    if (inp.readOnly && (e.key === " " || e.code === "Space" || e.key === "Enter")) { e.preventDefault(); return; }
+    if (inp.classList.contains("off") && (e.key === " " || e.code === "Space" || e.key === "Enter")) { e.preventDefault(); return; }
     if (/^[1-4]$/.test(e.key)) { e.preventDefault(); useSkill(SKILLS[+e.key - 1].id); return; }
     if (e.key === "Tab") { e.preventDefault(); cycleTarget(); return; }
     if (e.key !== "Enter") return;
     e.preventDefault();
-    if (enterPending) return;
-    enterPending = true;
-    setTimeout(() => { enterPending = false; submit(); }, 20); // 한글 조합 마무리 기다리기
+    trySubmit();
   });
   inp.addEventListener("input", () => {
     const now = Date.now();
     if (G && G.phase === "play" && now - lastTyping > 500) { lastTyping = now; act({ t: "typing" }); }
   });
   function submit() {
-    if (!G || G.phase !== "play" || !G.round || G.round.resolved || locked || answeredRound === G.round.id) return;
+    if (!G || G.phase !== "play" || !G.round || G.round.resolved || locked || answeredRound === G.round.id || inp.classList.contains("off")) return;
     const my = G.players[myId];
     if (!my || my.dead) return;
     const v = inp.value;
@@ -675,12 +715,12 @@
       act({ t: "answer", rid: G.round.id, ms: Math.round(performance.now() - roundStart), target: myTarget });
     } else {
       SFX.wrong();
-      locked = true; inp.classList.add("bad"); inp.readOnly = true;
+      locked = true; inp.classList.add("bad");
       $("#bStage").classList.remove("shake"); void $("#bStage").offsetWidth; $("#bStage").classList.add("shake");
       act({ t: "miss" });
       setTimeout(() => {
         locked = false; inp.classList.remove("bad");
-        if (G && G.round && !G.round.resolved && answeredRound !== G.round.id && !(G.players[myId] || {}).dead) { inp.readOnly = false; inp.select(); }
+        if (G && G.round && !G.round.resolved && answeredRound !== G.round.id && !(G.players[myId] || {}).dead) inp.select();
       }, 800);
     }
   }
@@ -866,8 +906,7 @@
   // 방장이 단원 범위를 바꾸면 대기실 표시 갱신
   document.querySelector(".filters").addEventListener("click", () => setTimeout(() => { if (G && G.phase === "room") renderRoom(); }, 0));
   window.addEventListener("beforeunload", () => {
-    try { if (isHost && G) hostSend({ t: "closed" }); else if (myId) guestSend({ t: "bye" }); } catch {}
-    try { peer && peer.destroy(); } catch {}
+    try { if (isHost && G) hostSend({ t: "closed" }); else if (myId && G) guestSend({ t: "bye" }); } catch {}
   });
 
   renderAvatars();

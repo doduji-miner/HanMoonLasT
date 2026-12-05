@@ -375,3 +375,34 @@ kbd{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;bo
 .bbanner{top:.6rem;transform:translateX(-50%);font-size:.95rem;padding:.3rem .9rem;max-width:calc(100% - 1rem);white-space:normal;text-align:center}
 .bbanner.show{animation:banner2 1.6s forwards}
 @keyframes banner2{0%{opacity:0;transform:translate(-50%,-8px) scale(.92)}12%{opacity:1;transform:translate(-50%,0) scale(1)}80%{opacity:1;transform:translate(-50%,0)}100%{opacity:0;transform:translate(-50%,-8px)}}
+
+/* 배틀 입력칸 + 공격 버튼 (모바일용) */
+.binput{display:flex;gap:.4rem}
+.binput input{flex:1;min-width:0}
+.bsend{flex-shrink:0;border:none;border-radius:14px;background:var(--red);color:#fff;font-weight:bold;font-size:1.05rem;padding:0 1.1rem}
+.binput input.off+.bsend{opacity:.4}
+
+/* 휴대폰 화면 */
+@media (max-width:600px){
+  .tabs{flex-wrap:wrap;overflow-x:visible}
+  .tabs button{padding:.4rem .55rem;font-size:.85rem}
+  .bmain{padding:.5rem .6rem;justify-content:flex-start}
+  .fighters{gap:.4rem}
+  .fighter{padding:.4rem .5rem;gap:.4rem}
+  .fav{font-size:1.5rem}
+  .fname{font-size:.85rem}
+  .bmain .stage{min-height:160px;padding:.6rem;margin:.4rem auto}
+  .bmain .bq{min-height:90px}
+  .bmain .bchar{font-size:4rem}
+  .bidiom{font-size:2rem}
+  .bidiom.long{font-size:1.3rem}
+  .binput input{font-size:1.1rem;padding:.6rem .7rem}
+  .bsend span{display:none}
+  .skills{grid-template-columns:repeat(4,1fr);gap:.3rem;margin-top:.4rem}
+  .skill{padding:.3rem .1rem}
+  .skill small{display:none}
+  .skill .sk-ic{font-size:1.2rem}
+  .sk-key{display:none}
+  .target-tip{font-size:.72rem}
+}
+@media (max-width:600px){ .bbanner{font-size:.78rem;padding:.2rem .7rem;top:.4rem} .bmain .stage{padding-top:1.6rem} }

@@ -246,7 +246,7 @@
         <div id="bBanner" class="bbanner"></div>
         <div id="bCount" class="bcount"></div>
       </div>
-      <div class="binput"><input id="bAns" autocomplete="off" placeholder="훈음 입력 후 Enter (예: 배울 학)"></div>
+      <form id="bForm" class="binput" autocomplete="off"><input id="bAns" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send" placeholder="훈음 입력 후 Enter (예: 배울 학)"><button type="submit" id="bSend" class="bsend" tabindex="-1">⚔️<span> 공격</span></button></form>
       <div class="skills" id="bSkills"></div>
       <p id="bTargetTip" class="target-tip hidden">🎯 <b>Tab</b> 키(또는 상대 패널 클릭)로 공격할 상대를 바꿔요 · 자동 = 체력이 가장 많은 상대</p>
       </div>
@@ -288,7 +288,7 @@
 
 <script src="data.js"></script>
 <script src="app.js"></script>
-<script src="peerjs.min.js"></script>
+<script src="mqtt.min.js"></script>
 <script src="battle.js"></script>
 </body>
 </html>

@@ -217,7 +217,7 @@
           <li>맞힐 때마다 ⚡기력이 차요. 숫자키 <b>1~4</b>로 기술을 써요: 💥강타 · 🖌️먹물(상대 화면 가리기) · 🛡️방패 · 🍵회복</li>
           <li>👥 <b>3인전</b>: 방에 3명이 모이면 3인전! 체력이 0이 되면 탈락하고 관전해요. 마지막까지 남은 사람이 1등. <b>Tab</b>으로 공격할 상대를 고를 수 있어요(기본은 체력이 가장 많은 상대).</li>
           <li>'좋다 호'처럼 '~다' 꼴로 쳐도 대부분 인정돼요. 뜻이 여러 개인 한자는 다른 뜻으로 써도 정답! (예: 之 → 갈 지, 樂 → 노래 악)</li>
-          <li>⌨️ 키보드만으로: 닉네임 칸에서 ↑↓ 캐릭터, Enter 방 만들기(코드를 넣었으면 참가) · 대기실 Enter 시작 · 게임 중 Enter 제출, 1~4 기술, Tab 상대 고르기, Esc 기권 · 결과 화면 Enter 다시 하기, Esc 나가기</li>
+          <li>⌨️ 키보드만으로: 닉네임 칸에서 ↑↓ 캐릭터, Enter 방 만들기(코드를 넣었으면 참가) · 대기실 Enter 시작 · 게임 중 Enter 제출, 1~4 기술, Tab 상대 고르기, 0 옆 창 접기/펴기, Esc 기권 · 결과 화면 Enter 다시 하기, Esc 나가기</li>
         </ul>
       </details>
     </div>
@@ -235,6 +235,7 @@
     </div>
 
     <div id="bGame" class="hidden">
+      <div class="bmain">
       <div class="fighters" id="bFighters"></div>
       <div class="stage" id="bStage">
         <div class="timerbar"><div id="bTimer"></div></div>
@@ -248,11 +249,26 @@
       <div class="binput"><input id="bAns" autocomplete="off" placeholder="훈음 입력 후 Enter (예: 배울 학)"></div>
       <div class="skills" id="bSkills"></div>
       <p id="bTargetTip" class="target-tip hidden">🎯 <b>Tab</b> 키(또는 상대 패널 클릭)로 공격할 상대를 바꿔요 · 자동 = 체력이 가장 많은 상대</p>
-      <div class="bfoot">
-        <button id="bMute" class="ghost">🔊 소리</button>
-        <button id="bQuit" class="ghost red">기권</button>
       </div>
-      <div id="bLog" class="blog"></div>
+      <aside class="bside">
+        <button id="bSideToggle" class="side-toggle" tabindex="-1" title="옆 창 접기/펴기 (0)"></button>
+        <div class="side-inner">
+          <div class="side-btns">
+            <button id="bMute" class="ghost">🔊 소리</button>
+            <button id="bQuit" class="ghost red">🏳️ 기권 (Esc)</button>
+          </div>
+          <h4>📜 기록</h4>
+          <div id="bLog" class="blog"></div>
+          <div class="side-keys">
+            <b>⌨️ 키보드</b>
+            <div><kbd>Enter</kbd> 답 제출</div>
+            <div><kbd>1</kbd>~<kbd>4</kbd> 기술</div>
+            <div><kbd>Tab</kbd> 공격할 상대 (3인전)</div>
+            <div><kbd>0</kbd> 이 창 접기/펴기</div>
+            <div><kbd>Esc</kbd> 기권</div>
+          </div>
+        </div>
+      </aside>
     </div>
 
     <div id="bEnd" class="panel hidden"></div>

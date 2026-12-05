@@ -430,7 +430,16 @@
   // ───────── 화면 ─────────
   function showView(v) {
     ["lobby", "room", "game", "end"].forEach(x => $("#b" + x[0].toUpperCase() + x.slice(1)).classList.toggle("hidden", x !== v));
+    // 게임 중에는 한 화면에 고정 (페이지가 스크롤되지 않게)
+    document.body.classList.toggle("bplaying", v === "game");
   }
+  // 옆 창(기록·버튼·키 안내) 접기/펴기
+  let sideClosed = store.get("btlSideClosed", window.innerWidth < 900);
+  function applySide() {
+    $("#bGame").classList.toggle("side-closed", sideClosed);
+    $("#bSideToggle").textContent = sideClosed ? "◀" : "▶";
+  }
+  function toggleSide() { sideClosed = !sideClosed; store.set("btlSideClosed", sideClosed); applySide(); inp.focus({ preventScroll: true }); }
   function rangeText() {
     const st = H.state;
     return `${[...st.lessons].sort().map(n => n + "과").join("·")} / ${[...st.srcs].join("+")}`;
@@ -639,6 +648,9 @@
     if (!$("#bGame").classList.contains("hidden")) inp.focus({ preventScroll: true });
   }
   inp.addEventListener("keydown", e => {
+    if (e.key === "0") { e.preventDefault(); toggleSide(); return; }
+    // 입력이 막혀 있을 때 스페이스 등이 아무 일도 안 하게
+    if (inp.readOnly && (e.key === " " || e.code === "Space" || e.key === "Enter")) { e.preventDefault(); return; }
     if (/^[1-4]$/.test(e.key)) { e.preventDefault(); useSkill(SKILLS[+e.key - 1].id); return; }
     if (e.key === "Tab") { e.preventDefault(); cycleTarget(); return; }
     if (e.key !== "Enter") return;
@@ -693,7 +705,6 @@
     switch (fx.kind) {
       case "countdown": {
         showView("game"); render();
-        $("#bGame").scrollIntoView({ block: "start", behavior: "smooth" });
         inp.focus({ preventScroll: true });
         myTarget = null;
         let n = 3; const c = $("#bCount");
@@ -799,10 +810,13 @@
   // ───────── 키보드 조작 ─────────
   const visible = id => !$(id).classList.contains("hidden") && $("#tab-battle").classList.contains("active");
   document.addEventListener("keydown", e => {
-    if (!$("#tab-battle").classList.contains("active") || e.isComposing) return;
+    if (!$("#tab-battle").classList.contains("active")) return;
+    if (visible("#bGame") && e.target !== inp && (e.key === " " || e.code === "Space")) { e.preventDefault(); inp.focus({ preventScroll: true }); return; }
+    if (e.isComposing) return;
     if (visible("#bGame")) {
       if (e.key === "Escape") { e.preventDefault(); $("#bQuit").click(); return; }
       if (e.target === inp) return; // 입력창 안의 키는 위에서 처리
+      if (e.key === "0") { e.preventDefault(); toggleSide(); return; }
       if (/^[1-4]$/.test(e.key)) { e.preventDefault(); useSkill(SKILLS[+e.key - 1].id); return; }
       if (e.key === "Tab") { e.preventDefault(); cycleTarget(); inp.focus({ preventScroll: true }); return; }
       if (e.ctrlKey || e.altKey || e.metaKey) return;
@@ -832,6 +846,8 @@
     if (e.key === "Enter") { e.preventDefault(); /^\d{4}$/.test($("#bCode").value.trim()) ? joinRoom() : createRoom(); }
   });
   ["#bMute", "#bQuit"].forEach(id => $(id).tabIndex = -1);
+  $("#bSideToggle").onclick = toggleSide;
+  applySide();
 
   // ───────── 버튼 ─────────
   $("#bCreate").onclick = createRoom;

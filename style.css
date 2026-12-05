@@ -344,3 +344,29 @@ body.fm .feedback .cused{display:none}
 body.fm .qfoot{margin-top:.5rem}
 body.fm .result-list,body.fm #cqResult .char-grid{max-height:40vh;overflow:auto}
 @media (max-width:560px){ body.fm .choices{grid-template-columns:1fr} }
+
+/* ───── 배틀: 한 화면 고정 + 접는 옆 창 ───── */
+body.bplaying{overflow:hidden}
+#bGame:not(.hidden){position:fixed;inset:0;z-index:150;background:var(--paper);display:flex;max-width:none;margin:0}
+.bmain{flex:1;min-width:0;overflow:auto;padding:.8rem 1rem;display:flex;flex-direction:column;justify-content:safe center;overscroll-behavior:contain}
+.bmain>*{width:100%;max-width:760px;margin-left:auto;margin-right:auto}
+.bmain .stage{min-height:220px;margin:.6rem auto}
+.bmain .bq{min-height:120px}
+.bmain .bchar{font-size:6rem}
+.bside{position:relative;width:290px;flex-shrink:0;background:var(--card);border-left:1px solid var(--line);transition:width .25s ease}
+#bGame.side-closed .bside{width:0;border-left:none}
+.side-inner{width:290px;height:100%;overflow:auto;padding:1rem;box-sizing:border-box}
+#bGame.side-closed .side-inner{visibility:hidden}
+.side-toggle{position:absolute;left:-30px;top:50%;transform:translateY(-50%);width:30px;height:70px;border:1px solid var(--line);border-right:none;border-radius:10px 0 0 10px;background:var(--card);color:var(--muted);font-size:.9rem;z-index:2;box-shadow:-2px 0 6px rgba(0,0,0,.05)}
+.side-btns{display:flex;gap:.4rem}
+.side-btns button{flex:1;padding:.45rem .5rem;font-size:.85rem}
+.bside h4{margin:.9rem 0 .3rem;font-size:.9rem}
+.bside .blog{margin-top:0}
+.bside .blog div{flex-wrap:wrap;font-size:.8rem}
+.bside .blog .lw{margin-left:0;width:100%}
+.side-keys{margin-top:1rem;font-size:.8rem;color:var(--muted);display:flex;flex-direction:column;gap:.2rem;border-top:1px dashed var(--line);padding-top:.7rem}
+kbd{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;padding:0 .35em;font-size:.75rem;background:#fff;color:var(--ink);font-family:inherit}
+@media (max-width:700px){
+  .bside{position:absolute;right:0;top:0;bottom:0;box-shadow:-6px 0 20px rgba(0,0,0,.12)}
+  .bmain .bchar{font-size:4.5rem}
+}

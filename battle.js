@@ -1,4 +1,4 @@
-// ⚔️ 1:1 한자 배틀 (PeerJS로 두 기기를 직접 연결, 방장이 게임을 진행)
+// ⚔️ 한자 배틀 (2~3인) — PeerJS로 기기를 직접 연결하고, 방장이 게임을 진행해요.
 (() => {
   "use strict";
   const H = window.HANMUN;
@@ -6,7 +6,7 @@
   const esc = H.esc;
   const shuffle = H.shuffle;
 
-  const AVATARS = ["🐯", "🐉", "🐼", "🦊", "🐢", "🦅", "🐲", "🦁"];
+  const AVATARS = ["🐯", "🐱", "🐉", "🐼", "🦊", "🐢", "🦅", "🐲", "🦁"];
   const SKILLS = [
     { id: "power", key: "1", icon: "💥", name: "강타", cost: 2, desc: "다음 공격 2배" },
     { id: "ink", key: "2", icon: "🖌️", name: "먹물", cost: 2, desc: "상대 화면 4초 가리기" },
@@ -14,7 +14,9 @@
     { id: "heal", key: "4", icon: "🍵", name: "회복", cost: 3, desc: "HP 20 회복" },
   ];
   const MAX_ENERGY = 6;
+  const MAX_PLAYERS = 3;
   const PREFIX = "hanmun-btl-";
+  const HOST = "h";
 
   const store = {
     get(k, d) { try { const v = localStorage.getItem("hanmun_" + k); return v ? JSON.parse(v) : d; } catch { return d; } },
@@ -37,24 +39,29 @@
       const e = t.pop(), h = t.join("");
       e.replace(/[()]/g, " ").split(" ").filter(Boolean).forEach(x => eums.push(x));
       const m = h.match(/^(.*?)\((.*?)\)(.*)$/);
-      if (m) { huns.push(m[1] + m[3], m[2] + m[3]); } else huns.push(h);
+      if (m) huns.push(m[1] + m[3], m[2] + m[3]); else huns.push(h);
     });
     return { huns: huns.filter(Boolean), eums };
   }
   const norm = s => s.replace(/[\s.,:!?'"“”‘’·]/g, "");
+  // 훈과 음을 짝지어 판정 (다른 뜻이면 그 뜻의 음과 짝이 맞아야 함)
   function checkAnswer(round, input, mode) {
     if (!norm(input)) return false;
-    const s = norm(input);
     if (round.kind === "char") {
-      const { huns, eums } = parseHun(round.hun);
       const s = norm(input.replace(/\(.*?\)/g, ""));
-      if (mode === "eum") return eums.includes(s) || (s.length > 1 && eums.includes(s.slice(-1)));
-      if (s.length < 2) return false;
-      const e = s.slice(-1), h = s.slice(0, -1);
-      return eums.includes(e) && huns.some(x => x === h || stem(x) === stem(h));
+      const all = [round.hun, ...(ALT_HUN[round.h] || [])];
+      return all.some(one => {
+        const { huns, eums } = parseHun(one);
+        if (mode === "eum") return eums.includes(s) || (s.length > 1 && eums.includes(s.slice(-1)));
+        if (s.length < 2) return false;
+        const e = s.slice(-1), h = s.slice(0, -1);
+        return eums.includes(e) && huns.some(x => x === h || stem(x) === stem(h));
+      });
     }
+    const s = norm(input);
     const it = ITEMS.find(i => i.id === round.itemId);
-    return [it.reading, H.readOf(it), "자왈" + it.reading, "자왈" + H.readOf(it)].map(norm).flatMap(x => [x, x.replace(/^자왈/, "")]).includes(s);
+    return [it.reading, H.readOf(it), "자왈" + it.reading, "자왈" + H.readOf(it)].map(norm)
+      .flatMap(x => [x, x.replace(/^자왈/, "")]).includes(s);
   }
   window.HANMUN_CHECK = { checkAnswer, parseHun, stem }; // 테스트용
 
@@ -79,48 +86,57 @@
     wrong: () => beep([200], 0.18, "square", 0.08),
     skill: () => beep([400, 600, 800], 0.06, "triangle"),
     tick: () => beep([880], 0.05, "sine", 0.08),
+    ko: () => beep([300, 200, 120], 0.15, "sawtooth", 0.1),
     win: () => beep([523, 659, 784, 1046], 0.14, "triangle"),
     lose: () => beep([392, 330, 262], 0.2, "triangle"),
   };
 
   // ───────── 연결 ─────────
-  let peer = null, conn = null, role = null; // role: "host" | "guest"
-  const isLocal = location.hash === "#local"; // 같은 브라우저 두 탭 테스트용
+  // myId: 방장은 "h", 참가자는 무작위 id
+  let peer = null, hostConn = null, myId = null, isHost = false;
+  const conns = new Map(); // (방장) 참가자 id → 연결
+  const isLocal = location.hash === "#local"; // 같은 브라우저 여러 탭 테스트용
   let bc = null;
 
   function lobbyMsg(t, bad) { const m = $("#bLobbyMsg"); m.textContent = t; m.className = "lobby-msg" + (bad ? " bad" : ""); }
 
-  function sendRaw(obj) {
-    if (isLocal) { bc && bc.postMessage({ from: role, data: obj }); return; }
-    if (conn && conn.open) conn.send(obj);
+  // 방장 → 모두 (to가 있으면 그 사람만)
+  function hostSend(obj, to) {
+    if (isLocal) { bc && bc.postMessage({ from: HOST, to, data: obj }); return; }
+    conns.forEach((c, id) => { if ((!to || to === id) && c.open) c.send(obj); });
   }
-  function setupConn(c) {
-    conn = c;
-    c.on("data", d => onData(d));
-    c.on("close", () => onDisconnect());
-    c.on("error", () => onDisconnect());
+  // 참가자 → 방장
+  function guestSend(obj) {
+    if (isLocal) { bc && bc.postMessage({ from: myId, data: obj }); return; }
+    if (hostConn && hostConn.open) hostConn.send(obj);
   }
 
   function createRoom() {
     if (!saveProfile()) return;
-    role = "host";
+    isHost = true; myId = HOST;
     const code = String(1000 + Math.floor(Math.random() * 9000));
     lobbyMsg("방을 만드는 중…");
     if (isLocal) {
       bc = new BroadcastChannel(PREFIX + code);
-      bc.onmessage = e => { if (e.data.from !== role) onData(e.data.data); };
+      bc.onmessage = e => { const m = e.data; if (m.from !== HOST) hostHandle(m.from, m.data); };
       openRoom(code); return;
     }
     if (!window.Peer) return lobbyMsg("연결 도구를 불러오지 못했어요. 새로고침해 보세요.", true);
     peer = new Peer(PREFIX + code);
     peer.on("open", () => openRoom(code));
     peer.on("connection", c => {
-      if (conn && conn.open) { c.on("open", () => { c.send({ t: "full" }); setTimeout(() => c.close(), 300); }); return; }
-      setupConn(c);
+      c.on("data", d => {
+        if (d && d.t === "hello") {
+          if (!canJoin()) { c.send({ t: "full", why: G && G.phase !== "room" ? "playing" : "full" }); setTimeout(() => c.close(), 300); return; }
+          c._id = String(d.id).slice(0, 12); conns.set(c._id, c);
+        }
+        if (c._id) hostHandle(c._id, d);
+      });
+      c.on("close", () => { if (c._id && conns.get(c._id) === c) { conns.delete(c._id); playerLeft(c._id); } });
     });
     peer.on("error", e => {
       if (e.type === "unavailable-id") { peer.destroy(); createRoom(); return; }
-      lobbyMsg("연결 오류: " + (e.type || e) + " · 인터넷 연결을 확인해 주세요.", true);
+      if (!G) lobbyMsg("연결 오류: " + (e.type || e) + " · 인터넷 연결을 확인해 주세요.", true);
     });
   }
 
@@ -128,23 +144,27 @@
     if (!saveProfile()) return;
     const code = $("#bCode").value.trim();
     if (!/^\d{4}$/.test(code)) return lobbyMsg("코드 4자리를 입력해 주세요.", true);
-    role = "guest";
+    isHost = false; myId = "p" + Math.random().toString(36).slice(2, 8);
     lobbyMsg("연결하는 중…");
+    const hello = { t: "hello", id: myId, p: me() };
     if (isLocal) {
       bc = new BroadcastChannel(PREFIX + code);
-      bc.onmessage = e => { if (e.data.from !== role) onData(e.data.data); };
-      sendRaw({ t: "hello", p: me() });
+      bc.onmessage = e => { const m = e.data; if (m.from === HOST && (!m.to || m.to === myId)) onHostData(m.data); };
+      guestSend(hello);
       return;
     }
     if (!window.Peer) return lobbyMsg("연결 도구를 불러오지 못했어요. 새로고침해 보세요.", true);
     peer = new Peer();
     peer.on("open", () => {
       const c = peer.connect(PREFIX + code, { reliable: true });
-      setupConn(c);
-      c.on("open", () => sendRaw({ t: "hello", p: me() }));
-      setTimeout(() => { if (!G) lobbyMsg("방을 찾지 못했어요. 코드를 다시 확인해 주세요.", true); }, 8000);
+      hostConn = c;
+      c.on("open", () => guestSend(hello));
+      c.on("data", d => onHostData(d));
+      c.on("close", () => hostGone());
+      setTimeout(() => { if (!G && myId) lobbyMsg("방을 찾지 못했어요. 코드를 다시 확인해 주세요.", true); }, 8000);
     });
     peer.on("error", e => {
+      if (G) return;
       lobbyMsg(e.type === "peer-unavailable" ? "그 코드의 방이 없어요. 코드를 다시 확인해 주세요." : "연결 오류: " + (e.type || e), true);
       cleanup(false);
     });
@@ -152,24 +172,28 @@
 
   function cleanup(toLobby = true) {
     clearTimeout(hostTimer); clearTimeout(nextTimer);
-    try { conn && conn.close(); } catch {}
-    try { peer && peer.destroy(); } catch {}
-    try { bc && bc.close(); } catch {}
-    peer = conn = bc = null; G = null; role = null; lastRoundId = null;
+    if (!isHost && myId) guestSend({ t: "bye" });
+    if (isHost && G) hostSend({ t: "closed" });
+    const p = peer, hc = hostConn, b = bc, cs = [...conns.values()];
+    setTimeout(() => {
+      try { hc && hc.close(); } catch {}
+      cs.forEach(c => { try { c.close(); } catch {} });
+      try { p && p.destroy(); } catch {}
+      try { b && b.close(); } catch {}
+    }, 150);
+    peer = hostConn = bc = null;
+    conns.clear();
+    G = null; myId = null; isHost = false; lastRoundId = null; myTarget = null;
     if (toLobby) showView("lobby");
   }
-  function onDisconnect() {
+  function hostGone() {
     if (!G) return;
-    const wasPlaying = G.phase === "play" || G.phase === "countdown";
-    if (role === "host" && G.phase === "room") {
-      G.players.guest = null; renderRoom(); broadcast(); return;
-    }
-    cleanup();
-    lobbyMsg(wasPlaying ? "상대와 연결이 끊겼어요." : "방이 닫혔어요.", true);
+    cleanup(); lobbyMsg("방장과 연결이 끊겨서 방이 닫혔어요.", true);
   }
 
   // ───────── 프로필 ─────────
   let avatar = store.get("btlAvatar", AVATARS[0]);
+  if (!AVATARS.includes(avatar)) avatar = AVATARS[0];
   $("#bName").value = store.get("btlName", "");
   function renderAvatars() {
     $("#bAvatars").innerHTML = AVATARS.map(a => `<button class="av ${a === avatar ? "on" : ""}" data-a="${a}">${a}</button>`).join("");
@@ -185,59 +209,88 @@
   // ───────── 게임 상태 (방장이 관리) ─────────
   let G = null;
   let hostTimer = null, nextTimer = null, charDeck = [], idiomDeck = [];
-  const other = r => r === "host" ? "guest" : "host";
 
-  function newPlayer(p, maxHp) {
-    return { ...p, hp: maxHp, maxHp, energy: 0, combo: 0, shield: false, power: false,
-      stats: { correct: 0, wrong: 0, totalMs: 0, maxCombo: 0, dmg: 0 } };
+  const ids = () => G.order.filter(id => G.players[id]);
+  const alive = () => ids().filter(id => !G.players[id].dead);
+  const present = () => ids().filter(id => !G.players[id].left);
+  const canJoin = () => G && G.phase === "room" && ids().length < MAX_PLAYERS;
+
+  function newPlayer(id, p, maxHp) {
+    return { id, name: p.name, avatar: p.avatar, hp: maxHp, maxHp, energy: 0, combo: 0, shield: false, power: false,
+      dead: false, left: false, place: null, stats: { correct: 0, wrong: 0, totalMs: 0, maxCombo: 0, dmg: 0, ko: 0 } };
   }
   function openRoom(code) {
     G = {
       code, phase: "room",
       settings: { mode: "full", hp: 150, idiom: true },
-      players: { host: newPlayer(me(), 150), guest: null },
-      round: null, log: [], rematch: {},
+      players: { [HOST]: newPlayer(HOST, me(), 150) }, order: [HOST],
+      round: null, log: [], rematch: {}, winner: null, ranking: [],
     };
     showView("room"); renderRoom();
   }
-  function broadcast() { if (role === "host") { sendRaw({ t: "state", s: G }); render(); } }
-  function emit(fx) { if (role === "host") { sendRaw({ t: "fx", fx }); playFx(fx); } }
+  function broadcast() { if (isHost) { hostSend({ t: "state", s: G }); render(); } }
+  function emit(fx) { if (isHost) { hostSend({ t: "fx", fx }); playFx(fx); } }
+  function act(m) { if (isHost) hostHandle(HOST, m); else guestSend(m); } // 내 행동을 방장에게
 
   function hostHandle(from, m) {
-    if (!G) return;
+    if (!G || !m) return;
     const p = G.players[from];
     switch (m.t) {
       case "hello":
-        if (G.players.guest && G.phase !== "room") return;
-        G.players.guest = newPlayer(m.p, G.settings.hp);
-        renderRoom(); broadcast(); SFX.ok(); break;
+        if (G.players[from]) return;
+        if (!canJoin()) { hostSend({ t: "full", why: G.phase !== "room" ? "playing" : "full" }, from); return; }
+        G.players[from] = newPlayer(from, { name: String(m.p.name || "?").slice(0, 8), avatar: m.p.avatar }, G.settings.hp);
+        G.order.push(from);
+        broadcast(); SFX.ok(); break;
+      case "bye": playerLeft(from); break;
       case "answer": {
         const r = G.round;
-        if (G.phase !== "play" || !r || r.id !== m.rid || r.resolved) return;
-        resolveHit(from, m.ms); break;
+        if (G.phase !== "play" || !r || r.id !== m.rid || r.resolved || !p || p.dead) return;
+        resolveHit(from, m.ms, m.target); break;
       }
       case "miss":
-        if (G.phase !== "play" || !p) return;
+        if (G.phase !== "play" || !p || p.dead) return;
         p.stats.wrong++; p.combo = 0; broadcast(); break;
-      case "skill": useSkillHost(from, m.s); break;
-      case "typing": if (from === "guest") playFx({ kind: "typing", who: "guest" }); break;
+      case "skill": useSkillHost(from, m.s, m.target); break;
+      case "typing": if (p && !p.dead) emit({ kind: "typing", who: from }); break;
       case "rematch":
-        if (G.phase !== "end") return;
+        if (G.phase !== "end" || !p) return;
         G.rematch[from] = true; broadcast();
-        if (G.rematch.host && G.rematch.guest) startGame();
+        if (present().length >= 2 && present().every(id => G.rematch[id])) startGame();
         break;
       case "quit":
-        if (G.phase !== "play") return;
-        endGame(other(from), true); break;
+        if (G.phase !== "play" || !p || p.dead) return;
+        knockOut(from, null); broadcast(); emit({ kind: "ko", who: from, forfeit: true }); checkEnd();
+        break;
+    }
+  }
+
+  function playerLeft(id) {
+    if (!G || !G.players[id]) return;
+    if (G.phase === "room") {
+      delete G.players[id]; G.order = G.order.filter(x => x !== id);
+      broadcast(); return;
+    }
+    const p = G.players[id];
+    p.left = true;
+    if (G.phase === "play" || G.phase === "countdown") {
+      if (!p.dead) { knockOut(id, null); emit({ kind: "ko", who: id, left: true }); }
+      broadcast(); checkEnd();
+    } else {
+      broadcast();
+      if (G.phase === "end" && present().length >= 2 && present().every(x => G.rematch[x])) startGame();
     }
   }
 
   function startGame() {
     clearTimeout(hostTimer); clearTimeout(nextTimer);
     const hp = G.settings.hp;
-    G.players.host = newPlayer({ name: G.players.host.name, avatar: G.players.host.avatar }, hp);
-    G.players.guest = newPlayer({ name: G.players.guest.name, avatar: G.players.guest.avatar }, hp);
-    G.log = []; G.rematch = {}; G.round = null; G.winner = null; G.forfeit = false;
+    // 나간 사람은 빼고 새로 시작
+    G.order = present();
+    const old = G.players; G.players = {};
+    G.order.forEach(id => { G.players[id] = newPlayer(id, old[id], hp); });
+    if (G.order.length < 2) { G.phase = "room"; broadcast(); return; }
+    G.log = []; G.rematch = {}; G.round = null; G.winner = null; G.ranking = [];
     charDeck = []; idiomDeck = [];
     G.phase = "countdown"; broadcast(); emit({ kind: "countdown" });
     nextTimer = setTimeout(() => { G.phase = "play"; nextRound(); }, 3300);
@@ -247,7 +300,7 @@
     if (!G || G.phase !== "play") return;
     const items = H.filtered();
     const chars = H.charList();
-    const useIdiom = G.settings.idiom && items.length && Math.random() < 0.22 && (G.round ? G.round.kind === "char" : false);
+    const useIdiom = G.settings.idiom && items.length && Math.random() < 0.22 && G.round && G.round.kind === "char";
     let round;
     if (useIdiom) {
       if (!idiomDeck.length) idiomDeck = shuffle(items);
@@ -266,20 +319,52 @@
     hostTimer = setTimeout(() => {
       if (!G || G.round !== round || round.resolved) return;
       round.resolved = true; round.winner = null;
-      G.players.host.combo = G.players.guest.combo = 0;
+      ids().forEach(id => G.players[id].combo = 0);
       G.log.unshift({ q: round.kind === "char" ? round.h : round.text, a: round.answer, who: null });
       broadcast(); emit({ kind: "timeout", rid: round.id });
       nextTimer = setTimeout(nextRound, 2200);
     }, round.dur);
   }
 
-  function resolveHit(from, ms) {
-    const r = G.round, p = G.players[from], o = G.players[other(from)];
+  // 공격 대상: 고른 사람이 살아 있으면 그 사람, 아니면 체력이 가장 많은 상대
+  function pickTarget(from, want) {
+    const opp = alive().filter(id => id !== from);
+    if (!opp.length) return null;
+    if (want && opp.includes(want)) return want;
+    const max = Math.max(...opp.map(id => G.players[id].hp));
+    const top = opp.filter(id => G.players[id].hp === max);
+    return top[Math.floor(Math.random() * top.length)];
+  }
+
+  function knockOut(id, by) {
+    const p = G.players[id];
+    if (p.dead) return;
+    p.place = alive().length; // 지금 살아 있는 사람 수 = 이 사람 등수
+    p.dead = true; p.hp = 0;
+    if (by && G.players[by]) G.players[by].stats.ko++;
+    G.ranking.unshift(id);
+  }
+  function checkEnd() {
+    if (G.phase !== "play" && G.phase !== "countdown") return false;
+    const a = alive();
+    if (a.length <= 1) {
+      clearTimeout(hostTimer); clearTimeout(nextTimer);
+      nextTimer = setTimeout(() => endGame(a[0] || null), 1400);
+      return true;
+    }
+    return false;
+  }
+
+  function resolveHit(from, ms, want) {
+    const r = G.round, p = G.players[from];
+    const tid = pickTarget(from, want), o = G.players[tid];
+    if (!o) return;
     r.resolved = true; r.winner = from;
     clearTimeout(hostTimer);
-    p.combo++; o.combo = 0;
+    ids().forEach(id => { if (id !== from) G.players[id].combo = 0; });
+    p.combo++;
     p.stats.correct++; p.stats.totalMs += ms; p.stats.maxCombo = Math.max(p.stats.maxCombo, p.combo);
-    let base = r.kind === "char" ? 10 : Math.min(30, 16 + 2 * Math.max(0, r.len - 4));
+    const base = r.kind === "char" ? 10 : Math.min(30, 16 + 2 * Math.max(0, r.len - 4));
     const speed = Math.max(0, Math.round(8 - ms / 1000 * 1.2));
     const mult = Math.min(1.6, 1 + 0.15 * (p.combo - 1));
     let dmg = Math.round((base + speed) * mult);
@@ -290,50 +375,56 @@
     o.hp = Math.max(0, o.hp - dmg);
     p.stats.dmg += dmg;
     p.energy = Math.min(MAX_ENERGY, p.energy + (r.kind === "idiom" ? 2 : 1));
-    G.log.unshift({ q: r.kind === "char" ? r.h : r.text, a: r.answer, who: from, dmg, blocked, crit });
+    const ko = o.hp <= 0;
+    if (ko) knockOut(tid, from);
+    G.log.unshift({ q: r.kind === "char" ? r.h : r.text, a: r.answer, who: from, target: tid, dmg, blocked, crit });
     broadcast();
-    emit({ kind: "hit", by: from, dmg, crit, blocked, powered, combo: p.combo, ms, rid: r.id });
-    if (o.hp <= 0) nextTimer = setTimeout(() => endGame(from), 1400);
-    else nextTimer = setTimeout(nextRound, 1700);
+    emit({ kind: "hit", by: from, target: tid, dmg, crit, blocked, powered, combo: p.combo, ms, rid: r.id });
+    if (ko) emit({ kind: "ko", who: tid, by: from });
+    if (!checkEnd()) nextTimer = setTimeout(nextRound, ko ? 2300 : 1700);
   }
 
-  function useSkillHost(from, sid) {
+  function useSkillHost(from, sid, want) {
     if (!G || G.phase !== "play") return;
     const p = G.players[from], s = SKILLS.find(x => x.id === sid);
-    if (!s || p.energy < s.cost) return;
+    if (!p || p.dead || !s || p.energy < s.cost) return;
     if (sid === "power" && p.power) return;
     if (sid === "shield" && p.shield) return;
     if (sid === "heal" && p.hp >= p.maxHp) return;
+    const target = sid === "ink" ? pickTarget(from, want) : null;
+    if (sid === "ink" && !target) return;
     p.energy -= s.cost;
     if (sid === "power") p.power = true;
     if (sid === "shield") p.shield = true;
     if (sid === "heal") p.hp = Math.min(p.maxHp, p.hp + 20);
     broadcast();
-    emit({ kind: "skill", by: from, s: sid });
+    emit({ kind: "skill", by: from, s: sid, target });
   }
 
-  function endGame(winner, forfeit = false) {
+  function endGame(winner) {
     clearTimeout(hostTimer); clearTimeout(nextTimer);
-    G.phase = "end"; G.winner = winner; G.forfeit = forfeit; G.rematch = {};
+    if (!G) return;
+    G.phase = "end"; G.winner = winner; G.rematch = {};
+    if (winner && G.players[winner]) G.players[winner].place = 1;
     broadcast(); emit({ kind: "end" });
   }
 
-  // ───────── 메시지 수신 ─────────
-  function onData(d) {
+  // ───────── 참가자가 받는 메시지 ─────────
+  function onHostData(d) {
     if (!d || !d.t) return;
-    if (role === "host") return hostHandle("guest", d);
-    // 참가자
-    if (d.t === "full") { lobbyMsg("이미 두 명이 있는 방이에요.", true); cleanup(false); return; }
+    if (d.t === "full") {
+      lobbyMsg(d.why === "playing" ? "이미 게임이 진행 중인 방이에요." : `방이 꽉 찼어요. (최대 ${MAX_PLAYERS}명)`, true);
+      myId = null; cleanup(false); return;
+    }
+    if (d.t === "closed") { cleanup(); lobbyMsg("방장이 방을 닫았어요.", true); return; }
     if (d.t === "state") {
       const first = !G;
       G = d.s;
       if (first) lobbyMsg("");
+      if (!G.players[myId]) { cleanup(); lobbyMsg("방에서 나왔어요.", true); return; }
       render(); return;
     }
     if (d.t === "fx") playFx(d.fx);
-  }
-  function act(m) { // 내 행동을 방장에게
-    if (role === "host") hostHandle("host", m); else sendRaw(m);
   }
 
   // ───────── 화면 ─────────
@@ -342,19 +433,22 @@
   }
   function rangeText() {
     const st = H.state;
-    const ls = [...st.lessons].sort().map(n => n + "과").join("·");
-    return `${ls} / ${[...st.srcs].join("+")}`;
+    return `${[...st.lessons].sort().map(n => n + "과").join("·")} / ${[...st.srcs].join("+")}`;
   }
   function renderRoom() {
     if (!G) return;
     $("#bRoomCode").textContent = G.code;
-    const P = G.players;
-    const slot = (p, label) => p
-      ? `<div class="rp"><span class="rav">${esc(p.avatar)}</span><b>${esc(p.name)}</b><small>${label}</small></div>`
-      : `<div class="rp empty"><span class="rav">⏳</span><b>기다리는 중…</b><small>코드 <b>${esc(G.code)}</b>를 알려 주세요</small></div>`;
-    $("#bRoomPlayers").innerHTML = slot(P.host, "방장") + `<div class="vs small">VS</div>` + slot(P.guest, "도전자");
-    const s = G.settings, host = role === "host";
-    const dis = host ? "" : "disabled";
+    const list = ids();
+    let html = "";
+    for (let i = 0; i < MAX_PLAYERS; i++) {
+      const p = G.players[list[i]];
+      if (i > 0) html += `<div class="vs small">VS</div>`;
+      html += p
+        ? `<div class="rp ${p.id === myId ? "mine" : ""}"><span class="rav">${esc(p.avatar)}</span><b>${esc(p.name)}</b><small>${p.id === HOST ? "방장" : "도전자"}${p.id === myId ? " (나)" : ""}</small></div>`
+        : `<div class="rp empty"><span class="rav">⏳</span><b>빈자리</b><small>${i === 2 ? "3인전은 한 명 더!" : `코드 <b>${esc(G.code)}</b>`}</small></div>`;
+    }
+    $("#bRoomPlayers").innerHTML = html;
+    const s = G.settings, dis = isHost ? "" : "disabled";
     $("#bSettings").innerHTML = `
       <label>문제 방식
         <select data-set="mode" ${dis}>
@@ -366,72 +460,122 @@
           ${[80, 100, 150, 200].map(v => `<option value="${v}" ${s.hp === v ? "selected" : ""}>${v}</option>`).join("")}
         </select></label>
       <label class="switch"><input type="checkbox" data-set="idiom" ${s.idiom ? "checked" : ""} ${dis}> 🏯 성어 라운드</label>
-      <div class="muted" style="width:100%">출제 범위: ${host ? esc(rangeText()) + " <small>(위쪽 단원 버튼으로 바꿀 수 있어요)</small>" : "방장이 정해요"}</div>`;
-    $("#bStart").classList.toggle("hidden", !host);
-    $("#bStart").disabled = !P.guest;
-    $("#bRoomMsg").textContent = host ? (P.guest ? "준비 완료! 게임을 시작하세요." : "친구가 들어오면 시작할 수 있어요.") : "방장이 시작하기를 기다리는 중…";
+      <div class="muted" style="width:100%">출제 범위: ${isHost ? esc(rangeText()) + " <small>(위쪽 단원 버튼으로 바꿀 수 있어요)</small>" : "방장이 정해요"}</div>`;
+    $("#bStart").classList.toggle("hidden", !isHost);
+    $("#bStart").disabled = list.length < 2;
+    $("#bStart").textContent = list.length >= 3 ? "3인전 시작! (Enter)" : "게임 시작! (Enter)";
+    $("#bRoomMsg").textContent = isHost
+      ? (list.length < 2 ? "친구가 들어오면 시작할 수 있어요. (최대 3명)" : list.length < 3 ? "지금 시작하면 1:1, 한 명 더 오면 3인전이에요." : "3명 모두 모였어요!")
+      : "방장이 시작하기를 기다리는 중…";
   }
   $("#bSettings").addEventListener("change", e => {
-    const k = e.target.dataset.set; if (!k || role !== "host") return;
+    const k = e.target.dataset.set; if (!k || !isHost) return;
     G.settings[k] = k === "idiom" ? e.target.checked : k === "hp" ? +e.target.value : e.target.value;
-    if (k === "hp") { G.players.host.hp = G.players.host.maxHp = G.settings.hp; if (G.players.guest) G.players.guest.hp = G.players.guest.maxHp = G.settings.hp; }
+    if (k === "hp") ids().forEach(id => { G.players[id].hp = G.players[id].maxHp = G.settings.hp; });
     broadcast();
   });
 
   let lastRoundId = null, roundStart = 0, locked = false, answeredRound = null, rafId = null, hintShown = 0;
+  let myTarget = null; // null = 자동(체력 가장 많은 상대)
 
-  function fighterHTML(p, mine) {
+  // 지금 공격하면 맞을 상대 (화면 표시용)
+  function shownTarget() {
+    if (!G || !G.players[myId]) return null;
+    const opp = alive().filter(id => id !== myId);
+    if (myTarget && opp.includes(myTarget)) return myTarget;
+    if (!opp.length) return null;
+    const max = Math.max(...opp.map(id => G.players[id].hp));
+    return opp.find(id => G.players[id].hp === max);
+  }
+  function cycleTarget() {
+    if (!G || !G.players[myId]) return;
+    const opp = alive().filter(id => id !== myId);
+    if (opp.length < 2) return;
+    const cycle = [null, ...opp];
+    myTarget = cycle[(cycle.indexOf(myTarget) + 1) % cycle.length];
+    renderFighters();
+  }
+
+  function fighterBody(p) {
+    const mine = p.id === myId;
     const pct = Math.max(0, p.hp / p.maxHp * 100);
     const col = pct > 50 ? "var(--green)" : pct > 25 ? "var(--gold)" : "var(--red)";
+    const iAmAlive = G.players[myId] && !G.players[myId].dead;
+    const tgt = !mine && !p.dead && shownTarget() === p.id && G.phase === "play" && iAmAlive;
+    const nOpp = alive().filter(id => id !== myId).length;
     return `<div class="fav">${esc(p.avatar)}</div>
       <div class="finfo">
-        <div class="fname">${esc(p.name)} ${mine ? "<small>(나)</small>" : ""}<span class="typing" id="${mine ? "tyMe" : "tyOp"}">✍️</span></div>
-        <div class="hpbar"><div style="width:${pct}%;background:${col}"></div><span>${p.hp} / ${p.maxHp}</span></div>
+        <div class="fname">${esc(p.name)} ${mine ? "<small>(나)</small>" : ""}<span class="typing">✍️</span></div>
+        <div class="hpbar"><div style="width:${pct}%;background:${col}"></div><span>${p.dead ? (p.left ? "나감" : "탈락") : `${p.hp} / ${p.maxHp}`}</span></div>
         <div class="fmeta">
           <span class="energy">${Array.from({ length: MAX_ENERGY }, (_, i) => `<i class="${i < p.energy ? "on" : ""}"></i>`).join("")}</span>
-          ${p.combo >= 2 ? `<span class="badge-c">🔥${p.combo}콤보</span>` : ""}
+          ${p.combo >= 2 ? `<span class="badge-c">🔥${p.combo}</span>` : ""}
           ${p.shield ? `<span class="badge-s">🛡️</span>` : ""}
           ${p.power ? `<span class="badge-p">💥</span>` : ""}
         </div>
-      </div>`;
+      </div>
+      ${tgt && nOpp > 1 ? `<div class="target-mark">🎯 ${myTarget ? "조준" : "자동"}</div>` : ""}
+      ${p.dead ? `<div class="dead-mark">💀</div>` : ""}`;
   }
+  // 패널 요소는 유지하고 안쪽만 바꿔서 피해 숫자 효과가 끊기지 않게 함
+  function renderFighters() {
+    if (!G || !G.players[myId]) return;
+    const box = $("#bFighters");
+    const list = [myId, ...ids().filter(id => id !== myId)];
+    box.className = "fighters n" + list.length;
+    [...box.children].forEach(el => { if (!list.includes(el.dataset.pid)) el.remove(); });
+    const st = shownTarget(), nOpp = alive().filter(id => id !== myId).length;
+    list.forEach((id, i) => {
+      let el = box.querySelector(`[data-pid="${id}"]`);
+      if (!el) { el = document.createElement("div"); el.dataset.pid = id; el.innerHTML = `<div class="fbody"></div>`; }
+      if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+      const p = G.players[id];
+      el.className = "fighter" + (id === myId ? " me" : " op") + (p.dead ? " dead" : "") + (st === id && nOpp > 1 && G.phase === "play" ? " targeted" : "");
+      el.querySelector(".fbody").innerHTML = fighterBody(p);
+    });
+  }
+  const panel = id => $(`#bFighters [data-pid="${id}"]`);
+  $("#bFighters").addEventListener("click", e => {
+    const el = e.target.closest("[data-pid]");
+    if (!el || !G || el.dataset.pid === myId || !G.players[el.dataset.pid] || G.players[el.dataset.pid].dead) return;
+    myTarget = el.dataset.pid; renderFighters(); inp.focus({ preventScroll: true });
+  });
 
   function render() {
     if (!G) return;
     if (G.phase === "room") { showView("room"); renderRoom(); return; }
     if (G.phase === "end") { showView("end"); renderEnd(); return; }
     showView("game");
-    const my = G.players[role], op = G.players[other(role)];
-    if (!my || !op) return;
-    $("#fMe").innerHTML = fighterHTML(my, true);
-    $("#fOp").innerHTML = fighterHTML(op, false);
+    const my = G.players[myId];
+    if (!my) return;
+    renderFighters();
     renderSkills(my);
     const r = G.round;
     if (G.phase === "countdown") lastRoundId = null;
     if (G.phase === "countdown" || !r) {
       $("#bQ").innerHTML = ""; $("#bHint").textContent = ""; $("#bRoundTag").textContent = "";
-      $("#bAns").disabled = true;
+      setInput(false);
     } else {
       if (r.id !== lastRoundId) newRoundLocal(r);
+      if (my.dead) { setInput(false); inp.placeholder = "탈락! 관전 중… 👀"; }
       if (r.resolved) {
-        $("#bAns").disabled = true;
-        $("#bHint").innerHTML = `정답: <b>${esc(r.answer)}</b>`;
+        setInput(false);
+        const alt = r.kind === "char" && ALT_HUN[r.h] ? ` <small class="alt">다른 뜻: ${esc(ALT_HUN[r.h].join(", "))}</small>` : "";
+        $("#bHint").innerHTML = `정답: <b>${esc(r.answer)}</b>${alt}`;
         $("#bHint").className = "bhint reveal";
       }
     }
-    $("#bLog").innerHTML = G.log.slice(0, 8).map(l => {
-      const who = l.who ? G.players[l.who] : null;
-      return `<div class="${l.who === role ? "mine" : l.who ? "theirs" : ""}"><span class="lq">${esc(l.q)}</span> <b>${esc(l.a)}</b>
-        <span class="lw">${who ? `${esc(who.avatar)} ${esc(who.name)} ${l.blocked ? "🛡️막힘" : "-" + l.dmg}${l.crit ? " 치명타!" : ""}` : "⏰ 시간 초과"}</span></div>`;
-    }).join("");
+    const nm = id => G.players[id] ? `${esc(G.players[id].avatar)} ${esc(G.players[id].name)}` : "?";
+    $("#bLog").innerHTML = G.log.slice(0, 8).map(l => `<div class="${l.who === myId ? "mine" : l.target === myId ? "theirs" : ""}">
+      <span class="lq">${esc(l.q)}</span> <b>${esc(l.a)}</b>
+      <span class="lw">${l.who ? `${nm(l.who)} → ${nm(l.target)} ${l.blocked ? "🛡️막힘" : "-" + l.dmg}${l.crit ? " 치명타!" : ""}` : "⏰ 시간 초과"}</span></div>`).join("");
   }
 
   function newRoundLocal(r) {
     lastRoundId = r.id; roundStart = performance.now(); locked = false; answeredRound = null; hintShown = 0;
-    const inp = $("#bAns");
-    inp.disabled = false; inp.value = ""; inp.classList.remove("bad", "good");
-    inp.placeholder = r.kind === "idiom" ? "독음 입력 후 Enter (예: 교학상장)" : G.settings.mode === "eum" ? "음 입력 후 Enter (예: 학)" : "훈음 입력 후 Enter (예: 배울 학)";
-    setTimeout(() => inp.focus(), 30);
+    const dead = G.players[myId] && G.players[myId].dead;
+    setInput(!dead); inp.value = ""; inp.classList.remove("bad", "good");
+    inp.placeholder = dead ? "탈락! 관전 중… 👀" : r.kind === "idiom" ? "독음 입력 후 Enter (예: 교학상장)" : G.settings.mode === "eum" ? "음 입력 후 Enter (예: 학)" : "훈음 입력 후 Enter (예: 배울 학)";
     $("#bHint").textContent = ""; $("#bHint").className = "bhint";
     if (r.kind === "char") {
       $("#bRoundTag").innerHTML = `라운드 ${r.id} · ${G.settings.mode === "eum" ? "음 쓰기" : "훈음 쓰기"}`;
@@ -470,25 +614,33 @@
 
   function renderSkills(my) {
     $("#bSkills").innerHTML = SKILLS.map(s => {
-      const can = my.energy >= s.cost && G.phase === "play" && !(s.id === "power" && my.power) && !(s.id === "shield" && my.shield) && !(s.id === "heal" && my.hp >= my.maxHp);
-      return `<button class="skill ${can ? "ready" : ""}" data-s="${s.id}" ${can ? "" : "disabled"} title="${s.desc}">
+      const can = !my.dead && my.energy >= s.cost && G.phase === "play" && !(s.id === "power" && my.power) && !(s.id === "shield" && my.shield) && !(s.id === "heal" && my.hp >= my.maxHp);
+      return `<button tabindex="-1" class="skill ${can ? "ready" : ""}" data-s="${s.id}" ${can ? "" : "disabled"} title="${s.desc}">
         <span class="sk-key">${s.key}</span><span class="sk-ic">${s.icon}</span><b>${s.name}</b><small>⚡${s.cost} · ${s.desc}</small></button>`;
     }).join("");
+    const nOpp = alive().filter(id => id !== myId).length;
+    $("#bTargetTip").classList.toggle("hidden", nOpp < 2 || my.dead);
   }
   $("#bSkills").addEventListener("click", e => { const b = e.target.closest("[data-s]"); if (b && !b.disabled) useSkill(b.dataset.s); });
   function useSkill(sid) {
     if (!G || G.phase !== "play") return;
-    const my = G.players[role], s = SKILLS.find(x => x.id === sid);
+    const my = G.players[myId], s = SKILLS.find(x => x.id === sid);
+    if (!my || my.dead) return;
     if (my.energy < s.cost) { SFX.wrong(); return; }
-    act({ t: "skill", s: sid });
-    $("#bAns").focus();
+    act({ t: "skill", s: sid, target: myTarget });
+    inp.focus({ preventScroll: true });
   }
 
-  // 입력
+  // ───────── 입력 ─────────
   let enterPending = false, lastTyping = 0;
   const inp = $("#bAns");
+  function setInput(on) {
+    inp.readOnly = !on; inp.classList.toggle("off", !on);
+    if (!$("#bGame").classList.contains("hidden")) inp.focus({ preventScroll: true });
+  }
   inp.addEventListener("keydown", e => {
     if (/^[1-4]$/.test(e.key)) { e.preventDefault(); useSkill(SKILLS[+e.key - 1].id); return; }
+    if (e.key === "Tab") { e.preventDefault(); cycleTarget(); return; }
     if (e.key !== "Enter") return;
     e.preventDefault();
     if (enterPending) return;
@@ -497,42 +649,53 @@
   });
   inp.addEventListener("input", () => {
     const now = Date.now();
-    if (G && G.phase === "play" && now - lastTyping > 500) { lastTyping = now; if (role === "guest") sendRaw({ t: "typing" }); else sendRaw({ t: "fx", fx: { kind: "typing", who: "host" } }); }
+    if (G && G.phase === "play" && now - lastTyping > 500) { lastTyping = now; act({ t: "typing" }); }
   });
   function submit() {
     if (!G || G.phase !== "play" || !G.round || G.round.resolved || locked || answeredRound === G.round.id) return;
+    const my = G.players[myId];
+    if (!my || my.dead) return;
     const v = inp.value;
     if (!norm(v)) return;
     if (checkAnswer(G.round, v, G.settings.mode)) {
       answeredRound = G.round.id;
-      inp.classList.add("good"); inp.disabled = true;
-      act({ t: "answer", rid: G.round.id, ms: Math.round(performance.now() - roundStart) });
+      inp.classList.add("good"); setInput(false);
+      act({ t: "answer", rid: G.round.id, ms: Math.round(performance.now() - roundStart), target: myTarget });
     } else {
       SFX.wrong();
-      locked = true; inp.classList.add("bad");
+      locked = true; inp.classList.add("bad"); inp.readOnly = true;
       $("#bStage").classList.remove("shake"); void $("#bStage").offsetWidth; $("#bStage").classList.add("shake");
       act({ t: "miss" });
-      setTimeout(() => { locked = false; inp.classList.remove("bad"); inp.select(); }, 800);
+      setTimeout(() => {
+        locked = false; inp.classList.remove("bad");
+        if (G && G.round && !G.round.resolved && answeredRound !== G.round.id && !(G.players[myId] || {}).dead) { inp.readOnly = false; inp.select(); }
+      }, 800);
     }
   }
 
-  // 효과
+  // ───────── 효과 ─────────
   function flashBanner(text, cls = "") {
     const b = $("#bBanner");
     b.className = "bbanner"; b.textContent = text; void b.offsetWidth; b.className = "bbanner show " + cls;
   }
   function floatDmg(target, text, cls) {
+    if (!target) return;
     const el = document.createElement("div");
     el.className = "dmg " + cls; el.textContent = text;
     target.appendChild(el); setTimeout(() => el.remove(), 1200);
   }
+  function shakeEl(el) { if (!el) return; el.classList.remove("hurt"); void el.offsetWidth; el.classList.add("hurt"); }
+  const nameOf = id => G && G.players[id] ? G.players[id].name : "?";
+
   function playFx(fx) {
     if (!G) return;
-    const mine = fx.by === role;
-    const youEl = $("#fMe"), opEl = $("#fOp");
+    const byMe = fx.by === myId, toMe = fx.target === myId;
     switch (fx.kind) {
       case "countdown": {
         showView("game"); render();
+        $("#bGame").scrollIntoView({ block: "start", behavior: "smooth" });
+        inp.focus({ preventScroll: true });
+        myTarget = null;
         let n = 3; const c = $("#bCount");
         const step = () => {
           c.className = "bcount show"; c.textContent = n > 0 ? n : "시작!";
@@ -542,17 +705,33 @@
         step(); break;
       }
       case "hit": {
-        const target = mine ? opEl : youEl;
-        if (fx.blocked) { floatDmg(target, "🛡️ 막음!", "block"); flashBanner(mine ? "방패에 막혔어요!" : "🛡️ 방패로 막았어요!", "blue"); SFX.skill(); break; }
-        floatDmg(target, `-${fx.dmg}${fx.crit ? "!" : ""}`, fx.crit ? "crit" : "");
-        target.classList.remove("hurt"); void target.offsetWidth; target.classList.add("hurt");
+        const tEl = panel(fx.target);
+        if (fx.blocked) {
+          floatDmg(tEl, "🛡️ 막음!", "block"); SFX.skill();
+          flashBanner(byMe ? `${nameOf(fx.target)}의 방패에 막혔어요!` : toMe ? "🛡️ 방패로 막았어요!" : `🛡️ ${nameOf(fx.target)}가 막았어요`, "blue");
+          break;
+        }
+        floatDmg(tEl, `-${fx.dmg}${fx.crit ? "!" : ""}`, fx.crit ? "crit" : "");
+        shakeEl(tEl);
         const parts = [];
         if (fx.crit) parts.push("💢 치명타!");
         if (fx.powered) parts.push("💥 강타!");
         if (fx.combo >= 2) parts.push(`🔥 ${fx.combo}콤보`);
         const sec = (fx.ms / 1000).toFixed(1) + "초";
-        flashBanner(mine ? `⚔️ 공격 성공! ${sec} ${parts.join(" ")}` : `💦 공격당했어요! ${parts.join(" ")}`, mine ? "green" : "red");
-        if (mine) { SFX.ok(); SFX.hit(); } else { SFX.hurt(); document.body.classList.remove("redflash"); void document.body.offsetWidth; document.body.classList.add("redflash"); }
+        if (byMe) { flashBanner(`⚔️ ${nameOf(fx.target)} 공격! ${sec} ${parts.join(" ")}`, "green"); SFX.ok(); SFX.hit(); }
+        else if (toMe) {
+          flashBanner(`💦 ${nameOf(fx.by)}에게 공격당했어요! ${parts.join(" ")}`, "red"); SFX.hurt();
+          document.body.classList.remove("redflash"); void document.body.offsetWidth; document.body.classList.add("redflash");
+        } else { flashBanner(`${nameOf(fx.by)} → ${nameOf(fx.target)} -${fx.dmg}`, ""); SFX.hit(); }
+        break;
+      }
+      case "ko": {
+        SFX.ko();
+        const t = fx.who === myId
+          ? (fx.forfeit ? "🏳️ 기권했어요. 관전 모드로 바뀌어요." : "💀 탈락! 남은 사람들을 관전해요.")
+          : fx.left ? `🚪 ${nameOf(fx.who)}가 나갔어요` : fx.forfeit ? `🏳️ ${nameOf(fx.who)} 기권!` : `💀 ${nameOf(fx.who)} 탈락!`;
+        setTimeout(() => flashBanner(t, fx.who === myId ? "red" : "gold"), fx.forfeit || fx.left ? 0 : 900);
+        if (myTarget === fx.who) myTarget = null;
         break;
       }
       case "timeout": flashBanner("⏰ 시간 초과!", ""); SFX.wrong(); break;
@@ -560,69 +739,120 @@
         const s = SKILLS.find(x => x.id === fx.s);
         SFX.skill();
         if (fx.s === "ink") {
-          if (!mine) {
+          if (toMe) {
             const ink = $("#bInk"); ink.className = "ink"; void ink.offsetWidth; ink.className = "ink show";
             ink.innerHTML = Array.from({ length: 7 }, () => `<i style="left:${Math.random() * 80}%;top:${Math.random() * 70}%;width:${60 + Math.random() * 90}px;height:${60 + Math.random() * 90}px"></i>`).join("");
             setTimeout(() => ink.className = "ink", 4000);
-            flashBanner("🖌️ 먹물 공격을 받았어요!", "red");
-          } else flashBanner("🖌️ 상대에게 먹물을 뿌렸어요!", "green");
+            flashBanner(`🖌️ ${nameOf(fx.by)}의 먹물 공격!`, "red");
+          } else if (byMe) flashBanner(`🖌️ ${nameOf(fx.target)}에게 먹물을 뿌렸어요!`, "green");
+          else floatDmg(panel(fx.target), "🖌️ 먹물", "skillf");
         } else {
-          const who = G.players[fx.by];
-          floatDmg(mine ? youEl : opEl, `${s.icon} ${s.name}`, "skillf");
-          if (!mine) flashBanner(`${who.name}: ${s.icon} ${s.name}!`, "");
+          floatDmg(panel(fx.by), `${s.icon} ${s.name}`, "skillf");
+          if (!byMe) flashBanner(`${nameOf(fx.by)}: ${s.icon} ${s.name}!`, "");
         }
         break;
       }
       case "typing": {
-        if (fx.who === role) break;
-        const t = $("#tyOp"); if (!t) break;
+        if (fx.who === myId) break;
+        const t = panel(fx.who) && panel(fx.who).querySelector(".typing"); if (!t) break;
         t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 900);
         break;
       }
-      case "end": {
-        const won = G.winner === role;
-        won ? SFX.win() : SFX.lose(); break;
-      }
+      case "end": (G.winner === myId ? SFX.win : SFX.lose)(); break;
     }
   }
 
   function renderEnd() {
-    const won = G.winner === role;
-    const my = G.players[role], op = G.players[other(role)];
+    const my = G.players[myId];
+    if (!my) return;
+    const won = G.winner === myId;
+    const n = ids().length;
+    const sorted = ids().slice().sort((a, b) => (G.players[a].place || 9) - (G.players[b].place || 9));
+    const medal = pl => ["", "🥇", "🥈", "🥉"][pl] || "";
     const stat = p => {
       const avg = p.stats.correct ? (p.stats.totalMs / p.stats.correct / 1000).toFixed(1) + "초" : "-";
-      return `<div class="es"><div class="fav">${esc(p.avatar)}</div><b>${esc(p.name)}</b>
-        <ul><li>맞힘 <b>${p.stats.correct}</b></li><li>틀림 <b>${p.stats.wrong}</b></li><li>평균 속도 <b>${avg}</b></li><li>최대 콤보 <b>${p.stats.maxCombo}</b></li><li>준 피해 <b>${p.stats.dmg}</b></li></ul></div>`;
+      return `<div class="es ${p.id === myId ? "mine" : ""}"><div class="place">${medal(p.place)} ${p.place ? p.place + "등" : ""}</div>
+        <div class="fav">${esc(p.avatar)}</div><b>${esc(p.name)}${p.id === myId ? " (나)" : ""}</b>${p.left ? ` <small class="muted">나감</small>` : ""}
+        <ul><li>맞힘 <b>${p.stats.correct}</b> · 틀림 <b>${p.stats.wrong}</b></li><li>평균 속도 <b>${avg}</b></li><li>최대 콤보 <b>${p.stats.maxCombo}</b></li><li>준 피해 <b>${p.stats.dmg}</b>${n > 2 ? ` · 탈락시킴 <b>${p.stats.ko}</b>` : ""}</li></ul></div>`;
     };
-    const iWant = G.rematch[role], theyWant = G.rematch[other(role)];
+    const head = won ? "🏆 승리!" : n > 2 && my.place === 2 ? "🥈 2등!" : "😵 패배…";
+    const sub = won ? "멋져요! 한자 실력이 빛났어요." : "다음엔 이길 수 있어요! 아래 문제를 복습해 봐요.";
+    const waiting = present().filter(id => !G.rematch[id]).map(id => G.players[id].name);
+    const iWant = G.rematch[myId];
+    const othersWant = present().some(id => id !== myId && G.rematch[id]);
     $("#bEnd").innerHTML = `
-      <div class="end-banner ${won ? "win" : "lose"}">${won ? "🏆 승리!" : "😵 패배…"}</div>
-      <p style="text-align:center" class="muted">${G.forfeit ? (won ? "상대가 기권했어요." : "기권했어요.") : won ? "멋져요! 한자 실력이 빛났어요." : "다음엔 이길 수 있어요! 아래 한자를 복습해 봐요."}</p>
-      <div class="end-stats">${stat(my)}${stat(op)}</div>
+      <div class="end-banner ${won ? "win" : "lose"}">${head}</div>
+      <p style="text-align:center" class="muted">${sub}</p>
+      <div class="end-stats n${n}">${sorted.map(id => stat(G.players[id])).join("")}</div>
       <h3>이번 판에 나온 문제</h3>
-      <div class="blog end">${G.log.slice().reverse().map(l => `<div class="${l.who === role ? "mine" : l.who ? "theirs" : ""}"><span class="lq">${esc(l.q)}</span> <b>${esc(l.a)}</b>
-        <span class="lw">${l.who ? (l.who === role ? "내가 맞힘" : "상대가 맞힘") : "아무도 못 맞힘"}</span></div>`).join("") || "<p class='muted'>없음</p>"}</div>
+      <div class="blog end">${G.log.slice().reverse().map(l => `<div class="${l.who === myId ? "mine" : l.target === myId ? "theirs" : ""}"><span class="lq">${esc(l.q)}</span> <b>${esc(l.a)}</b>
+        <span class="lw">${l.who ? (l.who === myId ? "내가 맞힘" : esc(nameOf(l.who)) + " 맞힘") : "아무도 못 맞힘"}</span></div>`).join("") || "<p class='muted'>없음</p>"}</div>
       <div class="qfoot">
-        <button class="ghost red" id="bEndLeave">나가기</button>
-        <button class="primary" id="bRematch" ${iWant ? "disabled" : ""}>${iWant ? (theyWant ? "시작 중…" : "상대를 기다리는 중…") : theyWant ? "🔥 상대가 재대결을 원해요! 다시 하기" : "다시 하기"}</button>
+        <button class="ghost red" id="bEndLeave">나가기 (Esc)</button>
+        <button class="primary" id="bRematch" ${iWant || present().length < 2 ? "disabled" : ""}>${present().length < 2 ? "상대가 모두 나갔어요"
+          : iWant ? `기다리는 중… (${waiting.map(esc).join(", ")})` : othersWant ? "🔥 재대결 신청이 왔어요! 다시 하기 (Enter)" : "다시 하기 (Enter)"}</button>
       </div>`;
     $("#bEndLeave").onclick = () => { cleanup(); lobbyMsg(""); };
     $("#bRematch").onclick = () => act({ t: "rematch" });
   }
 
-  // 버튼
+  // ───────── 키보드 조작 ─────────
+  const visible = id => !$(id).classList.contains("hidden") && $("#tab-battle").classList.contains("active");
+  document.addEventListener("keydown", e => {
+    if (!$("#tab-battle").classList.contains("active") || e.isComposing) return;
+    if (visible("#bGame")) {
+      if (e.key === "Escape") { e.preventDefault(); $("#bQuit").click(); return; }
+      if (e.target === inp) return; // 입력창 안의 키는 위에서 처리
+      if (/^[1-4]$/.test(e.key)) { e.preventDefault(); useSkill(SKILLS[+e.key - 1].id); return; }
+      if (e.key === "Tab") { e.preventDefault(); cycleTarget(); inp.focus({ preventScroll: true }); return; }
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      // 버튼에 포커스가 남아 스페이스로 눌리거나 화면이 내려가는 것 막기
+      if (e.key === " " || e.key === "Enter" || e.key.startsWith("Arrow") || e.key.startsWith("Page") || e.key === "Home" || e.key === "End") e.preventDefault();
+      inp.focus({ preventScroll: true }); // 글자 키는 그대로 입력창으로 들어감
+      return;
+    }
+    if (visible("#bRoom") && e.target.tagName !== "SELECT") {
+      if (e.key === "Enter" && isHost && !$("#bStart").disabled) { e.preventDefault(); $("#bStart").click(); }
+      if (e.key === "Escape") { e.preventDefault(); $("#bLeave").click(); }
+      return;
+    }
+    if (visible("#bEnd")) {
+      if (e.key === "Enter") { e.preventDefault(); const b = $("#bRematch"); if (b && !b.disabled) b.click(); }
+      if (e.key === "Escape") { e.preventDefault(); $("#bEndLeave") && $("#bEndLeave").click(); }
+    }
+  });
+  // 로비: 닉네임 칸에서 ↑↓로 캐릭터 고르기, Enter로 방 만들기(코드가 있으면 참가)
+  $("#bName").addEventListener("keydown", e => {
+    if (e.isComposing) return;
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const i = AVATARS.indexOf(avatar), n = (i + (e.key === "ArrowDown" ? 1 : -1) + AVATARS.length) % AVATARS.length;
+      avatar = AVATARS[n]; store.set("btlAvatar", avatar); renderAvatars();
+    }
+    if (e.key === "Enter") { e.preventDefault(); /^\d{4}$/.test($("#bCode").value.trim()) ? joinRoom() : createRoom(); }
+  });
+  ["#bMute", "#bQuit"].forEach(id => $(id).tabIndex = -1);
+
+  // ───────── 버튼 ─────────
   $("#bCreate").onclick = createRoom;
   $("#bJoin").onclick = joinRoom;
   $("#bCode").addEventListener("keydown", e => { if (e.key === "Enter") joinRoom(); });
-  $("#bStart").onclick = () => { if (role === "host" && G && G.players.guest) startGame(); };
+  $("#bStart").onclick = () => { if (isHost && G && ids().length >= 2) startGame(); };
   $("#bLeave").onclick = () => { cleanup(); lobbyMsg(""); };
-  $("#bQuit").onclick = () => { if (confirm("기권할까요?")) act({ t: "quit" }); };
+  $("#bQuit").onclick = () => {
+    if (!G || G.phase !== "play" || (G.players[myId] || {}).dead) return;
+    if (confirm("기권할까요?")) act({ t: "quit" });
+    inp.focus({ preventScroll: true });
+  };
   const setMute = () => { $("#bMute").textContent = muted ? "🔇 소리 꺼짐" : "🔊 소리"; };
-  $("#bMute").onclick = () => { muted = !muted; store.set("btlMute", muted); setMute(); };
+  $("#bMute").onclick = () => { muted = !muted; store.set("btlMute", muted); setMute(); inp.focus({ preventScroll: true }); };
   setMute();
   // 방장이 단원 범위를 바꾸면 대기실 표시 갱신
   document.querySelector(".filters").addEventListener("click", () => setTimeout(() => { if (G && G.phase === "room") renderRoom(); }, 0));
-  window.addEventListener("beforeunload", () => { try { peer && peer.destroy(); } catch {} });
+  window.addEventListener("beforeunload", () => {
+    try { if (isHost && G) hostSend({ t: "closed" }); else if (myId) guestSend({ t: "bye" }); } catch {}
+    try { peer && peer.destroy(); } catch {}
+  });
 
   renderAvatars();
 })();

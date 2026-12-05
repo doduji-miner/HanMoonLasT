@@ -111,6 +111,15 @@
   blurStyle.textContent = `.blur .card.revealed .hideable{filter:none}`;
   document.head.appendChild(blurStyle);
 
+  // 카드가 뒤집혀 있으면 애니메이션 없이 바로 앞면으로 (다음 카드 뜻이 비치지 않게)
+  function unflipNow(card) {
+    if (!card.classList.contains("flipped")) return;
+    card.classList.add("instant");
+    card.classList.remove("flipped");
+    void card.offsetWidth;
+    requestAnimationFrame(() => requestAnimationFrame(() => card.classList.remove("instant")));
+  }
+
   // ───── 암기카드 ─────
   const flash = { deck: [], i: 0, onlyUnknown: false };
   function buildDeck(shuffleIt = false) {
@@ -120,7 +129,7 @@
     if (flash.i >= flash.deck.length) flash.i = 0;
   }
   function renderFlash() {
-    const fc = $("#flashcard"); fc.classList.remove("flipped");
+    const fc = $("#flashcard"); unflipNow(fc);
     const known = filtered().filter(it => state.known.has(it.id)).length;
     $("#flashKnown").textContent = `외움 ${known} / ${filtered().length}`;
     if (!flash.deck.length) {
@@ -155,6 +164,8 @@
     if (!$("#tab-flash").classList.contains("active") || e.target.tagName === "INPUT") return;
     if (e.key === "ArrowRight") move(1);
     else if (e.key === "ArrowLeft") move(-1);
+    else if (e.key === "ArrowUp") { e.preventDefault(); mark(true); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); mark(false); }
     else if (e.key === " ") { e.preventDefault(); flip(); }
   });
 
@@ -240,6 +251,27 @@
 
   const quiz = { qs: [], i: 0, score: 0, log: [] };
 
+  // ───── 집중 모드 (한 화면 · 키보드만) ─────
+  const fmBoxes = ["#quizBox", "#quizResult", "#cqBox", "#cqResult"];
+  const fmOn = () => document.body.classList.contains("fm");
+  function syncFmToggles(v) { $$(".fm-toggle").forEach(x => x.checked = v); }
+  syncFmToggles(store.get("focusMode", false));
+  $$(".fm-toggle").forEach(x => x.addEventListener("change", () => { store.set("focusMode", x.checked); syncFmToggles(x.checked); }));
+  function enterFm() { if (store.get("focusMode", false)) { document.body.classList.add("fm"); document.activeElement && document.activeElement.blur(); } }
+  function exitFm() { document.body.classList.remove("fm"); }
+  document.addEventListener("keydown", e => {
+    const vis = id => !$(id).classList.contains("hidden");
+    const inQuizTab = $("#tab-quiz").classList.contains("active"), inChars = $("#tab-chars").classList.contains("active");
+    if (!inQuizTab && !inChars) return;
+    const box = inQuizTab ? "#quizBox" : "#cqBox", res = inQuizTab ? "#quizResult" : "#cqResult";
+    if (fmOn() && e.key === " " && e.target.tagName !== "INPUT") e.preventDefault(); // 화면이 내려가지 않게
+    if (vis(box) && e.key === "Escape") { e.preventDefault(); $(inQuizTab ? "#quitQuiz" : "#cqQuit").click(); }
+    else if (vis(res)) {
+      if (e.key === "Enter") { e.preventDefault(); $(inQuizTab ? "#rAgain" : "#cqrAgain").click(); }
+      if (e.key === "Escape") { e.preventDefault(); $(inQuizTab ? "#rSetup" : "#cqrSetup").click(); }
+    }
+  });
+
   $("#startQuiz").onclick = () => {
     const types = $$("#qtypes input:checked").map(i => i.value);
     if (!types.length) return alert("문제 유형을 하나 이상 골라 주세요.");
@@ -259,6 +291,7 @@
     if (!qs.length) return alert("선택한 유형에 맞는 문제가 없어요. (유래·속담 유형은 해당 단원에만 있어요)");
     Object.assign(quiz, { qs, i: 0, score: 0, log: [] });
     $("#quizSetup").classList.add("hidden"); $("#quizResult").classList.add("hidden"); $("#quizBox").classList.remove("hidden");
+    enterFm();
     renderQ();
   };
 
@@ -330,6 +363,7 @@
   });
 
   function backToSetup() {
+    exitFm();
     $("#quizBox").classList.add("hidden"); $("#quizResult").classList.add("hidden"); $("#quizSetup").classList.remove("hidden");
   }
   function showResult() {
@@ -342,7 +376,7 @@
       <p style="text-align:center">${pct}점 · ${msg}</p>
       ${wrongs.length ? `<h3>틀린 문제</h3><ul class="result-list">${wrongs.map(l =>
         `<li>[${esc(l.label)}] <span class="hz">${esc(show(l.it))}</span> ${esc(readOf(l.it))} — ${esc(l.it.meaning)}</li>`).join("")}</ul>` : ""}
-      <div class="qfoot"><button class="ghost" id="rSetup">설정으로</button><button class="primary" id="rAgain">같은 설정으로 다시</button></div>`;
+      <div class="qfoot"><button class="ghost" id="rSetup">설정으로 (Esc)</button><button class="primary" id="rAgain">같은 설정으로 다시 (Enter)</button></div>`;
     $("#quizResult").classList.remove("hidden");
     $("#rSetup").onclick = backToSetup;
     $("#rAgain").onclick = () => $("#startQuiz").click();
@@ -402,6 +436,7 @@
         ${charWrong[c.h] ? `<span class="wbadge">✗${charWrong[c.h]}</span>` : ""}
         <div class="ch">${esc(c.h)}</div>
         <div class="hn">${esc(c.hun)}</div>
+        ${ALT_HUN[c.h] ? `<div class="alt">+ ${esc(ALT_HUN[c.h].join(", "))}</div>` : ""}
         <div class="used">${c.items.map(it => esc(it.hanja.split(" ")[0])).join(" · ")}</div>
       </div>`).join("") : `<div class="empty">틀린 한자가 없어요!</div>`;
   }
@@ -420,7 +455,7 @@
     if (cf.i >= cf.deck.length) cf.i = 0;
   }
   function renderCFlash() {
-    $("#cFlash").classList.remove("flipped");
+    unflipNow($("#cFlash"));
     const all = charList();
     $("#cKnown").textContent = `외움 ${all.filter(c => charKnown.has(c.h)).length} / ${all.length}`;
     if (!cf.deck.length) {
@@ -431,7 +466,7 @@
     $("#cPos").textContent = `${cf.i + 1} / ${cf.deck.length}`;
     $("#cFront").innerHTML = `${charKnown.has(c.h) ? `<span class="known-mark">✔ 외움</span>` : ""}<div class="cbig">${esc(c.h)}</div><p class="hint">훈(뜻)과 음을 떠올려 보세요</p>`;
     $("#cBack").innerHTML = `<div class="cbig" style="text-align:center;font-size:3.5rem">${esc(c.h)}</div>
-      <div class="chun">${esc(c.hun)}</div><div class="muted" style="font-size:.85rem">쓰인 곳</div><div class="cused">${usedHTML(c)}</div>`;
+      <div class="chun">${esc(c.hun)}</div>${ALT_HUN[c.h] ? `<div class="chun-alt">다른 뜻: ${esc(ALT_HUN[c.h].join(", "))}</div>` : ""}<div class="muted" style="font-size:.85rem">쓰인 곳</div><div class="cused">${usedHTML(c)}</div>`;
   }
   const cMove = d => { if (!cf.deck.length) return; cf.i = (cf.i + d + cf.deck.length) % cf.deck.length; renderCFlash(); };
   function cMark(k) {
@@ -452,6 +487,8 @@
     if (!$("#tab-chars").classList.contains("active") || $("#cm-card").classList.contains("hidden") || e.target.tagName === "INPUT") return;
     if (e.key === "ArrowRight") cMove(1);
     else if (e.key === "ArrowLeft") cMove(-1);
+    else if (e.key === "ArrowUp") { e.preventDefault(); cMark(true); }
+    else if (e.key === "ArrowDown") { e.preventDefault(); cMark(false); }
     else if (e.key === " ") { e.preventDefault(); $("#cFlash").click(); }
   });
 
@@ -468,6 +505,7 @@
     while (qs.length < cnt) { if (!deck.length) deck = shuffle(pool); qs.push({ c: deck.pop(), type: pick(types) }); }
     Object.assign(cq, { qs, i: 0, score: 0, log: [] });
     $("#cqSetup").classList.add("hidden"); $("#cqResult").classList.add("hidden"); $("#cqBox").classList.remove("hidden");
+    enterFm();
     renderCQ();
   };
   function renderCQ() {
@@ -498,7 +536,7 @@
       const ok = () => {
         if (inp.disabled || !inp.value.trim()) return;
         const v = inp.value.replace(/\s/g, "");
-        const answers = eumOf(c.hun).flatMap(e => e.replace(/[()]/g, " ").split(" ").filter(Boolean));
+        const answers = [c.hun, ...(ALT_HUN[c.h] || [])].flatMap(eumOf).flatMap(e => e.replace(/[()]/g, " ").split(" ").filter(Boolean));
         const r = answers.includes(v);
         inp.disabled = true; $("#cqOk").disabled = true;
         inp.style.borderColor = r ? "var(--green)" : "var(--red)";
@@ -526,14 +564,14 @@
     cq.log.push({ c, r });
     const fb = $("#cqFeedback");
     fb.className = "feedback " + (r ? "ok" : "no");
-    fb.innerHTML = `<b>${r ? "⭕ 정답!" : "❌ 아쉬워요"}</b> &nbsp;<span class="hanja" style="display:inline;font-size:1.6rem">${esc(c.h)}</span> <b style="color:var(--red)">${esc(c.hun)}</b>
+    fb.innerHTML = `<b>${r ? "⭕ 정답!" : "❌ 아쉬워요"}</b> &nbsp;<span class="hanja" style="display:inline;font-size:1.6rem">${esc(c.h)}</span> <b style="color:var(--red)">${esc(c.hun)}</b>${ALT_HUN[c.h] ? ` <small class="muted">(다른 뜻: ${esc(ALT_HUN[c.h].join(", "))})</small>` : ""}
       <div class="cused" style="margin-top:.5rem">${usedHTML(c)}</div>`;
     $("#cqScore").textContent = `정답 ${cq.score}`;
     const nb = $("#cqNext"); nb.classList.remove("hidden");
     nb.textContent = cq.i + 1 < cq.qs.length ? "다음 문제 ▶" : "결과 보기";
   }
   $("#cqNext").onclick = () => { cq.i++; cq.i < cq.qs.length ? renderCQ() : cqResult(); };
-  $("#cqQuit").onclick = () => { if (cq.log.length) cqResult(); else { $("#cqBox").classList.add("hidden"); $("#cqSetup").classList.remove("hidden"); } };
+  $("#cqQuit").onclick = () => { if (cq.log.length) cqResult(); else { exitFm(); $("#cqBox").classList.add("hidden"); $("#cqSetup").classList.remove("hidden"); } };
   document.addEventListener("keydown", e => {
     if (!$("#tab-chars").classList.contains("active") || $("#cqBox").classList.contains("hidden")) return;
     if (e.key === "Enter" && !$("#cqNext").classList.contains("hidden") && e.target.id !== "cqAns" && e.target.id !== "cqNext") { e.preventDefault(); $("#cqNext").click(); }
@@ -548,9 +586,9 @@
       <p style="text-align:center">${pct}점</p>
       ${wrongs.length ? `<h3>틀린 한자</h3><div class="char-grid">${wrongs.map(c =>
         `<div class="ctile"><div class="ch">${esc(c.h)}</div><div class="hn">${esc(c.hun)}</div></div>`).join("")}</div>` : ""}
-      <div class="qfoot"><button class="ghost" id="cqrSetup">설정으로</button><button class="primary" id="cqrAgain">다시 하기</button></div>`;
+      <div class="qfoot"><button class="ghost" id="cqrSetup">설정으로 (Esc)</button><button class="primary" id="cqrAgain">다시 하기 (Enter)</button></div>`;
     $("#cqResult").classList.remove("hidden");
-    $("#cqrSetup").onclick = () => { $("#cqResult").classList.add("hidden"); $("#cqSetup").classList.remove("hidden"); };
+    $("#cqrSetup").onclick = () => { exitFm(); $("#cqResult").classList.add("hidden"); $("#cqSetup").classList.remove("hidden"); };
     $("#cqrAgain").onclick = () => $("#cqStart").click();
   }
 
@@ -559,6 +597,7 @@
     const b = e.target.closest("[data-tab]"); if (!b) return;
     $$("#tabs button").forEach(x => x.classList.toggle("active", x === b));
     $$(".tab").forEach(t => t.classList.toggle("active", t.id === "tab-" + b.dataset.tab));
+    exitFm();
     if (b.dataset.tab === "wrong") renderWrong();
     if (b.dataset.tab === "flash") { buildDeck(); renderFlash(); }
     if (b.dataset.tab === "chars") { renderCharTable(); buildCDeck(); renderCFlash(); }

@@ -452,3 +452,7 @@ kbd{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;bo
 #bGame.tiny .fmeta{display:none}
 #bGame.tiny .bchar{font-size:2.6rem}
 #bGame.tiny .timerbar{height:5px}
+.ping{font-size:.65rem;font-weight:normal;margin-left:.3rem;padding:0 .3rem;border-radius:6px;background:#eee;color:var(--muted)}
+.ping.good{background:var(--green-soft);color:var(--green)}
+.ping.mid{background:#fbeccc;color:#8a6516}
+.ping.bad{background:var(--red-soft);color:var(--red)}

@@ -102,7 +102,7 @@
   let myId = null, isHost = false, roomCode = null;
   let clients = [], seen = new Set(), seq = 0;
   let hbTimer = null, joinTimer = null, joinTries = 0;
-  const lastSeen = {}; let lastHost = 0;
+  const lastSeen = {}; let lastHost = 0, myRtt = null;
 
   const upTopic = () => TOPIC + roomCode + "/u";   // 참가자 → 방장
   const downTopic = () => TOPIC + roomCode + "/d"; // 방장 → 참가자
@@ -166,7 +166,7 @@
         const now = Date.now();
         if (G) ids().forEach(id => { if (id !== HOST && !G.players[id].left && now - (lastSeen[id] || now) > 12000) playerLeft(id); });
       } else if (G) {
-        guestSend({ t: "ping" });
+        guestSend({ t: "ping", ts: Date.now(), rtt: myRtt }); // 방장이 pong으로 돌려주면 왕복 시간(핑) 계산
         if (Date.now() - lastHost > 12000) hostGone();
       }
     }, 3000);
@@ -207,7 +207,7 @@
   }
 
   function cleanup(toLobby = true) {
-    clearTimeout(hostTimer); clearTimeout(nextTimer);
+    clearTimeout(hostTimer); clearTimeout(nextTimer); clearTimeout(judgeTimer); pending = { rid: null, list: [] };
     clearInterval(hbTimer); clearInterval(joinTimer); joinTimer = null;
     if (!isHost && myId && G) guestSend({ t: "bye" });
     if (isHost && G) hostSend({ t: "closed" });
@@ -238,7 +238,19 @@
 
   // ───────── 게임 상태 (방장이 관리) ─────────
   let G = null;
-  let hostTimer = null, nextTimer = null, charDeck = [], idiomDeck = [];
+  let hostTimer = null, nextTimer = null, judgeTimer = null, charDeck = [], idiomDeck = [];
+  // 핑 보정: 첫 정답이 도착하면 잠깐(JUDGE_WINDOW) 더 기다렸다가, 각자 잰 '푼 시간'이 가장 짧은 사람을 승자로
+  const JUDGE_WINDOW = 600;
+  let pending = { rid: null, list: [] };
+  function judge(r) {
+    clearTimeout(judgeTimer); judgeTimer = null;
+    if (!G || G.round !== r || r.resolved || pending.rid !== r.id || !pending.list.length) return;
+    const list = pending.list.filter(x => G.players[x.from] && !G.players[x.from].dead).sort((a, b) => a.ms - b.ms);
+    pending = { rid: null, list: [] };
+    if (!list.length) return;
+    const best = list[0], second = list[1];
+    resolveHit(best.from, best.ms, best.target, second ? { runner: second.from, margin: second.ms - best.ms } : null);
+  }
 
   const ids = () => G.order.filter(id => G.players[id]);
   const alive = () => ids().filter(id => !G.players[id].dead);
@@ -266,7 +278,10 @@
     if (!G || !m) return;
     const p = G.players[from];
     switch (m.t) {
-      case "ping": break;
+      case "ping":
+        if (m.ts) hostSend({ t: "pong", ts: m.ts }, from);
+        if (p && typeof m.rtt === "number" && p.rtt !== m.rtt) { p.rtt = Math.round(m.rtt); if (G.phase === "room" || G.phase === "end") broadcast(); }
+        break;
       case "hello":
         if (G.players[from]) { broadcast(); return; } // 다시 보낸 인사에도 응답
         if (!canJoin()) { hostSend({ t: "full", why: G.phase !== "room" ? "playing" : "full" }, from); return; }
@@ -277,7 +292,9 @@
       case "answer": {
         const r = G.round;
         if (G.phase !== "play" || !r || r.id !== m.rid || r.resolved || !p || p.dead) return;
-        resolveHit(from, m.ms, m.target); break;
+        if (pending.rid !== r.id) { pending = { rid: r.id, list: [] }; clearTimeout(judgeTimer); judgeTimer = setTimeout(() => judge(r), JUDGE_WINDOW); }
+        if (!pending.list.some(x => x.from === from)) pending.list.push({ from, ms: Math.max(200, Math.min(+m.ms || 99999, r.dur)), target: m.target });
+        break;
       }
       case "miss":
         if (G.phase !== "play" || !p || p.dead) return;
@@ -314,7 +331,7 @@
   }
 
   function startGame() {
-    clearTimeout(hostTimer); clearTimeout(nextTimer);
+    clearTimeout(hostTimer); clearTimeout(nextTimer); clearTimeout(judgeTimer); pending = { rid: null, list: [] };
     const hp = G.settings.hp;
     // 나간 사람은 빼고 새로 시작
     G.order = present();
@@ -349,12 +366,13 @@
     broadcast();
     hostTimer = setTimeout(() => {
       if (!G || G.round !== round || round.resolved) return;
+      if (pending.rid === round.id && pending.list.length) { judge(round); return; } // 막판에 들어온 정답 처리
       round.resolved = true; round.winner = null;
       ids().forEach(id => G.players[id].combo = 0);
       G.log.unshift({ q: round.kind === "char" ? round.h : round.text, a: round.answer, who: null });
       broadcast(); emit({ kind: "timeout", rid: round.id });
       nextTimer = setTimeout(nextRound, 2200);
-    }, round.dur);
+    }, round.dur + 800); // 다른 사람 화면에 문제가 늦게 뜨는 만큼 여유
   }
 
   // 공격 대상: 고른 사람이 살아 있으면 그 사람, 아니면 체력이 가장 많은 상대
@@ -379,14 +397,14 @@
     if (G.phase !== "play" && G.phase !== "countdown") return false;
     const a = alive();
     if (a.length <= 1) {
-      clearTimeout(hostTimer); clearTimeout(nextTimer);
+      clearTimeout(hostTimer); clearTimeout(nextTimer); clearTimeout(judgeTimer); pending = { rid: null, list: [] };
       nextTimer = setTimeout(() => endGame(a[0] || null), 1400);
       return true;
     }
     return false;
   }
 
-  function resolveHit(from, ms, want) {
+  function resolveHit(from, ms, want, close) {
     const r = G.round, p = G.players[from];
     const tid = pickTarget(from, want), o = G.players[tid];
     if (!o) return;
@@ -410,7 +428,8 @@
     if (ko) knockOut(tid, from);
     G.log.unshift({ q: r.kind === "char" ? r.h : r.text, a: r.answer, who: from, target: tid, dmg, blocked, crit });
     broadcast();
-    emit({ kind: "hit", by: from, target: tid, dmg, crit, blocked, powered, combo: p.combo, ms, rid: r.id });
+    emit({ kind: "hit", by: from, target: tid, dmg, crit, blocked, powered, combo: p.combo, ms, rid: r.id,
+      runner: close && close.runner, margin: close && close.margin });
     if (ko) emit({ kind: "ko", who: tid, by: from });
     if (!checkEnd()) nextTimer = setTimeout(nextRound, ko ? 2300 : 1700);
   }
@@ -433,7 +452,7 @@
   }
 
   function endGame(winner) {
-    clearTimeout(hostTimer); clearTimeout(nextTimer);
+    clearTimeout(hostTimer); clearTimeout(nextTimer); clearTimeout(judgeTimer); pending = { rid: null, list: [] };
     if (!G) return;
     G.phase = "end"; G.winner = winner; G.rematch = {};
     if (winner && G.players[winner]) G.players[winner].place = 1;
@@ -443,6 +462,7 @@
   // ───────── 참가자가 받는 메시지 ─────────
   function onHostData(d) {
     if (!d || !d.t || d.t === "ping") return;
+    if (d.t === "pong") { if (d.ts) myRtt = Date.now() - d.ts; return; }
     if (d.t === "full") {
       lobbyMsg(d.why === "playing" ? "이미 게임이 진행 중인 방이에요." : `방이 꽉 찼어요. (최대 ${MAX_PLAYERS}명)`, true);
       myId = null; cleanup(false); return;
@@ -536,6 +556,12 @@
     renderFighters();
   }
 
+  function pingTag(p) {
+    if (p.id === HOST) return `<span class="ping">👑</span>`;
+    if (typeof p.rtt !== "number") return "";
+    const c = p.rtt < 150 ? "good" : p.rtt < 350 ? "mid" : "bad";
+    return `<span class="ping ${c}" title="핑(왕복 시간)">📶${p.rtt}</span>`;
+  }
   function fighterBody(p) {
     const mine = p.id === myId;
     const pct = Math.max(0, p.hp / p.maxHp * 100);
@@ -545,7 +571,7 @@
     const nOpp = alive().filter(id => id !== myId).length;
     return `<div class="fav">${esc(p.avatar)}</div>
       <div class="finfo">
-        <div class="fname">${esc(p.name)} ${mine ? "<small>(나)</small>" : ""}<span class="typing">✍️</span></div>
+        <div class="fname">${esc(p.name)} ${mine ? "<small>(나)</small>" : ""}<span class="typing">✍️</span>${pingTag(p)}</div>
         <div class="hpbar"><div style="width:${pct}%;background:${col}"></div><span>${p.dead ? (p.left ? "나감" : "탈락") : `${p.hp} / ${p.maxHp}`}</span></div>
         <div class="fmeta">
           <span class="energy">${Array.from({ length: MAX_ENERGY }, (_, i) => `<i class="${i < p.energy ? "on" : ""}"></i>`).join("")}</span>
@@ -794,7 +820,9 @@
         if (fx.powered) parts.push("💥 강타!");
         if (fx.combo >= 2) parts.push(`🔥 ${fx.combo}콤보`);
         const sec = (fx.ms / 1000).toFixed(1) + "초";
-        if (byMe) { flashBanner(`⚔️ ${nameOf(fx.target)} 공격! ${sec} ${parts.join(" ")}`, "green"); SFX.ok(); SFX.hit(); }
+        const close = fx.runner && fx.margin < 1000 ? ` ⚡${(fx.margin / 1000).toFixed(2)}초 차!` : "";
+        if (fx.runner === myId) setTimeout(() => flashBanner(`⚡ ${(fx.margin / 1000).toFixed(2)}초 차이로 아깝게 졌어요!`, "gold"), 1100);
+        if (byMe) { flashBanner(`⚔️ ${nameOf(fx.target)} 공격! ${sec}${close} ${parts.join(" ")}`, "green"); SFX.ok(); SFX.hit(); }
         else if (toMe) {
           flashBanner(`💦 ${nameOf(fx.by)}에게 공격당했어요! ${parts.join(" ")}`, "red"); SFX.hurt();
           document.body.classList.remove("redflash"); void document.body.offsetWidth; document.body.classList.add("redflash");

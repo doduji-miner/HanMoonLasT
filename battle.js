@@ -662,6 +662,31 @@
     $("#bTargetTip").classList.toggle("hidden", nOpp < 2 || my.dead);
   }
   $("#bSkills").addEventListener("click", e => { const b = e.target.closest("[data-s]"); if (b && !b.disabled) useSkill(b.dataset.s); });
+  // 모바일: 기술 버튼·상대 패널을 눌러도 입력칸 포커스(키보드)가 유지되게
+  $("#bSkills").addEventListener("mousedown", e => e.preventDefault());
+  $("#bSkills").addEventListener("touchstart", e => {
+    const b = e.target.closest("[data-s]"); if (!b) return;
+    e.preventDefault(); if (!b.disabled) useSkill(b.dataset.s);
+  }, { passive: false });
+  $("#bFighters").addEventListener("mousedown", e => e.preventDefault());
+  $("#bFighters").addEventListener("touchstart", e => {
+    const el = e.target.closest("[data-pid]"); if (!el) return;
+    e.preventDefault(); el.click();
+  }, { passive: false });
+
+  // 모바일 키보드가 올라오면 '보이는 화면' 크기에 맞춰 배틀 화면을 줄임
+  function fitViewport() {
+    const vv = window.visualViewport;
+    const h = vv ? vv.height : window.innerHeight, top = vv ? vv.offsetTop : 0;
+    const g = $("#bGame");
+    g.style.setProperty("--vvh", h + "px");
+    g.style.setProperty("--vvt", top + "px");
+    g.classList.toggle("kb", h < 560);   // 키보드가 올라와서 화면이 낮아진 상태
+    g.classList.toggle("tiny", h < 420);
+  }
+  if (window.visualViewport) { visualViewport.addEventListener("resize", fitViewport); visualViewport.addEventListener("scroll", fitViewport); }
+  window.addEventListener("resize", fitViewport);
+  fitViewport();
   function useSkill(sid) {
     if (!G || G.phase !== "play") return;
     const my = G.players[myId], s = SKILLS.find(x => x.id === sid);

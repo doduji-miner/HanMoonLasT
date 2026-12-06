@@ -406,3 +406,49 @@ kbd{display:inline-block;border:1px solid var(--line);border-bottom-width:2px;bo
   .target-tip{font-size:.72rem}
 }
 @media (max-width:600px){ .bbanner{font-size:.78rem;padding:.2rem .7rem;top:.4rem} .bmain .stage{padding-top:1.6rem} }
+
+/* ───── 모바일 키보드 대응: 보이는 화면에 맞추고, 기술 버튼을 입력칸 위로 ───── */
+#bGame:not(.hidden){top:var(--vvt,0);bottom:auto;height:var(--vvh,100vh)}
+#bGame .bmain>.fighters{order:1}
+#bGame .bmain>.stage{order:2}
+#bGame .bmain>.skills{order:3}
+#bGame .bmain>.binput{order:4;margin-top:.5rem}
+#bGame .bmain>.target-tip{order:5}
+#bGame .bmain>.skills{margin-top:0}
+@media (max-width:600px){
+  #bGame .bmain{justify-content:flex-start}
+  #bGame .bmain>.stage{flex:1 1 auto;min-height:0;display:flex;flex-direction:column}
+  #bGame .bmain .bq{flex:1;min-height:0}
+  .side-toggle{width:24px;height:52px;left:-24px;font-size:.75rem}
+}
+/* 키보드가 올라와 화면이 낮을 때: 더 촘촘하게 */
+#bGame.kb .bmain{padding:.35rem .5rem;justify-content:flex-start}
+#bGame.kb .fighters{gap:.3rem}
+#bGame.kb .fighter{padding:.25rem .45rem;gap:.35rem;border-radius:10px}
+#bGame.kb .fav{font-size:1.2rem}
+#bGame.kb .fname{font-size:.75rem;line-height:1.2}
+#bGame.kb .hpbar{height:11px;margin:.1rem 0}
+#bGame.kb .hpbar span{font-size:.6rem}
+#bGame.kb .fmeta{font-size:.65rem}
+#bGame.kb .energy i{width:7px;height:7px}
+#bGame.kb .stage{min-height:0;padding:.4rem .5rem;margin:.3rem auto;border-radius:12px;flex:1 1 auto}
+#bGame.kb .round-tag{display:none}
+#bGame.kb .bq{min-height:0}
+#bGame.kb .bchar{font-size:3.4rem;line-height:1.1}
+#bGame.kb .bidiom{font-size:1.5rem}
+#bGame.kb .bidiom.long{font-size:1.05rem}
+#bGame.kb .bhint{font-size:.78rem;min-height:1.1em}
+#bGame.kb .bhint.reveal{font-size:.9rem}
+#bGame.kb .bbanner{font-size:.72rem;top:.25rem}
+#bGame.kb .skills{grid-template-columns:repeat(4,1fr);gap:.25rem}
+#bGame.kb .skill{padding:.15rem .1rem;flex-direction:row;justify-content:center;gap:.2rem;font-size:.75rem;border-radius:9px}
+#bGame.kb .skill small,#bGame.kb .sk-key{display:none}
+#bGame.kb .skill .sk-ic{font-size:1rem}
+#bGame.kb .binput{margin-top:.3rem}
+#bGame.kb .binput input{padding:.45rem .6rem;font-size:1rem;border-width:2px;border-radius:10px}
+#bGame.kb .bsend{border-radius:10px;padding:0 .8rem}
+#bGame.kb .target-tip{display:none}
+#bGame.kb .dmg{font-size:1.3rem}
+#bGame.tiny .fmeta{display:none}
+#bGame.tiny .bchar{font-size:2.6rem}
+#bGame.tiny .timerbar{height:5px}

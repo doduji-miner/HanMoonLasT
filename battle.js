@@ -32,6 +32,22 @@
     if (c >= 0 && c < 11172 && c % 28 === JONG_L) w = w.slice(0, -1) + String.fromCharCode(0xac00 + c - JONG_L);
     return w;
   }
+  // 비교용 기본형: '~하다/~할/~하'를 떼고, ㅂ·ㄷ 불규칙(이로울↔이롭다, 물을↔묻다)도 맞춰 줌
+  function canon(w) {
+    w = stem(w);
+    const code = ch => ch.charCodeAt(0) - 0xac00;
+    // ㅂ 불규칙: 이로우 → 이롭, 부끄러우 → 부끄럽
+    if (w.length > 1 && (w.endsWith("우") || w.endsWith("워"))) {
+      const c = code(w[w.length - 2]);
+      if (c >= 0 && c < 11172 && c % 28 === 0) w = w.slice(0, -2) + String.fromCharCode(0xac00 + c + 17);
+    }
+    // ㄷ 불규칙: 묻 → 무 (물을 → 무 와 맞춤)
+    const l = code(w[w.length - 1]);
+    if (l >= 0 && l < 11172 && l % 28 === 7) w = w.slice(0, -1) + String.fromCharCode(0xac00 + l - 7);
+    // '~하' 떼기: 대적하 → 대적, 생각하 → 생각
+    if (w.length > 1 && w.endsWith("하")) w = w.slice(0, -1);
+    return w;
+  }
   function parseHun(hun) {
     const huns = [], eums = [];
     hun.split("/").forEach(alt => {
@@ -55,7 +71,7 @@
         if (mode === "eum") return eums.includes(s) || (s.length > 1 && eums.includes(s.slice(-1)));
         if (s.length < 2) return false;
         const e = s.slice(-1), h = s.slice(0, -1);
-        return eums.includes(e) && huns.some(x => x === h || stem(x) === stem(h));
+        return eums.includes(e) && huns.some(x => x === h || stem(x) === stem(h) || canon(x) === canon(h));
       });
     }
     const s = norm(input);
@@ -63,7 +79,7 @@
     return [it.reading, H.readOf(it), "자왈" + it.reading, "자왈" + H.readOf(it)].map(norm)
       .flatMap(x => [x, x.replace(/^자왈/, "")]).includes(s);
   }
-  window.HANMUN_CHECK = { checkAnswer, parseHun, stem }; // 테스트용
+  window.HANMUN_CHECK = { checkAnswer, parseHun, stem, canon }; // 테스트용
 
   // ───────── 소리 ─────────
   let muted = store.get("btlMute", false), actx = null;
